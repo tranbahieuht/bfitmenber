@@ -1,0 +1,290 @@
+import { ArrowRight, ArrowUp, CalendarDays, Check, Ellipsis, History, MessageSquarePlus, Mic, Plus, RotateCcw, Sparkle, Square } from 'lucide-react';
+import { motion } from 'motion/react';
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
+import type { ChatEntry, ScheduleProposal } from '../lib/bana';
+import { clock } from '../lib/plan';
+import { BanaOrb, type OrbPhase } from './bana-orb';
+import { GlassButton, GlassSurface } from './glass';
+import { layoutSpring, timing } from './member-motion';
+
+const prompts = [
+  { label: 'Xếp giờ làm', text: 'Xếp thời gian làm việc từ 13h đến 15h' },
+  { label: 'Thêm cuộc họp', text: 'Tôi có cuộc họp lúc 8h30' },
+  { label: 'Rút ngắn buổi tập', text: 'Rút ngắn buổi tập còn 10 phút' },
+  { label: 'Xem lịch tiếp theo', text: 'Lịch tiếp theo của mình là gì?' },
+];
+const phaseLabels: Partial<Record<OrbPhase, string>> = {
+  listening: 'Đang lắng nghe', thinking: 'Đang xem lịch', responding: 'Đang phản hồi',
+  updating: 'Đang lưu thay đổi', completed: 'Đã cập nhật lịch trình', error: 'BANA chưa thể phản hồi',
+};
+const finished = { applied: 'Đã áp dụng vào lịch mẫu', dismissed: 'Đã bỏ qua', undone: 'Đã hoàn tác', stale: 'Lịch đã thay đổi. Hãy gửi lại yêu cầu.' };
+type Result = keyof typeof finished;
+
+interface ChatMessageProps {
+  entry: ChatEntry;
+  decision?: Result;
+  canUndo: boolean;
+  sample?: boolean;
+  processing?: boolean;
+  onDecision: (proposal: ScheduleProposal, apply: boolean) => void;
+  onUndo: () => void;
+}
+
+export function ChatMessage({ entry, decision, canUndo, sample, processing, onDecision, onUndo }: ChatMessageProps) {
+  const draft = entry.proposal;
+  return (
+    <motion.div className={`chat-message message-${entry.role}`} layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
+      transition={{ layout: layoutSpring, duration: timing.hover, ease: timing.ease }}>
+      {entry.role === 'bana' && <Sparkle className="message-mark" size={17} fill="currentColor" aria-hidden="true" />}
+      <div className="message-bubble">
+        <span className="sr-only">{entry.role === 'bana' ? 'BANA nói' : 'Bạn nói'}</span>
+        <p>{entry.text}</p>
+        {draft && (
+          <div className="schedule-proposal">
+            <ul>
+              {draft.changes.map(({ before, after }) => (
+                <li key={after.id}>
+                  <strong>{after.title}</strong>
+                  <span>{before && <>{clock(before.start)} – {clock(before.start + before.duration)} <ArrowRight size={13} aria-label="chuyển thành" /> </>}
+                    {clock(after.start)} – {clock(after.start + after.duration)}</span>
+                </li>
+              ))}
+            </ul>
+            {decision ? (
+              <div className="proposal-result" role="status">
+                {decision === 'applied' && <Check size={15} aria-hidden="true" />}{decision === 'applied' && !sample ? 'Đã áp dụng vào lịch trình' : finished[decision]}
+                {canUndo && decision === 'applied' && <GlassButton disabled={processing} onClick={onUndo}><RotateCcw size={13} />Hoàn tác</GlassButton>}
+              </div>
+            ) : (
+              <div className="proposal-actions">
+                <GlassButton className="button-bright" disabled={processing} onClick={() => onDecision(draft, true)}>Áp dụng</GlassButton>
+                <GlassButton disabled={processing} onClick={() => onDecision(draft, false)}>Bỏ qua</GlassButton>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </motion.div>
+  );
+}
+
+interface Dictation extends EventTarget {
+  lang: string;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start(): void;
+  stop(): void;
+  abort(): void;
+}
+
+interface ChatProps {
+  phase: OrbPhase;
+  entries: ChatEntry[];
+  decisions: Record<string, Result>;
+  undoId?: string;
+  day: string;
+  threadKey: string;
+  sample: boolean;
+  apiConnected: boolean;
+  pending: boolean;
+  otherRequest: boolean;
+  initialPrompt?: string;
+  quickPrompt?: string;
+  unavailable?: boolean;
+  onStop: () => void;
+  onRetry?: () => void;
+  workspace?: {
+    day: string;
+    dateLabel: string;
+    threads: { id: string; title: string; dateLabel: string; searchText: string }[];
+    activeThread: string;
+    onThread: (id: string) => void;
+  };
+  onSend: (text: string) => void;
+  onDecision: ChatMessageProps['onDecision'];
+  onUndo: () => void;
+  onClear: () => void;
+}
+
+export function BanaChat({
+  phase, entries, decisions, undoId, day, threadKey, sample, apiConnected, initialPrompt, quickPrompt, unavailable, pending, otherRequest,
+  workspace, onStop, onRetry, onSend, onDecision, onUndo, onClear,
+}: ChatProps) {
+  const [input, setInput] = useState(initialPrompt ?? '');
+  const [tray, setTray] = useState<'prompts' | 'menu' | 'history'>();
+  const [query, setQuery] = useState('');
+  const [recording, setRecording] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState('');
+  const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
+  const historyRef = useRef<HTMLDivElement>(null);
+  const stickToLatest = useRef(true);
+  const lastEntry = useRef<string>(undefined);
+  const lastThread = useRef(threadKey);
+  const speech = useRef<Dictation>(null);
+  const hasHistory = entries.length > 0;
+  const busy = phase === 'thinking';
+  const blocked = !day || pending || otherRequest || phase === 'updating' || unavailable;
+  const filteredThreads = workspace?.threads.filter(thread => thread.searchText.toLocaleLowerCase('vi').includes(query.trim().toLocaleLowerCase('vi')));
+  const orbPhase = (input || recording) && phase === 'idle' ? 'listening' : phase;
+
+  useLayoutEffect(() => {
+    const area = historyRef.current;
+    const last = entries.at(-1);
+    const sent = last?.role === 'member' && last.id !== lastEntry.current;
+    if (lastThread.current !== threadKey) {
+      lastThread.current = threadKey;
+      stickToLatest.current = true;
+    }
+    lastEntry.current = last?.id;
+    if (area && (stickToLatest.current || sent)) area.scrollTop = area.scrollHeight;
+  }, [entries, decisions, busy, threadKey]);
+
+  useEffect(() => () => { speech.current?.abort(); }, []);
+
+  function send(event: FormEvent) {
+    event.preventDefault();
+    if (!input.trim() || blocked) return;
+    onSend(input.trim());
+    setInput('');
+    setTray(undefined);
+    setVoiceStatus('');
+  }
+
+  function choosePrompt(text: string) {
+    setInput(text);
+    setTray(undefined);
+    inputRef.current?.focus({ preventScroll: true });
+  }
+
+  function newChat() {
+    onClear();
+    setInput('');
+    setTray(undefined);
+    setVoiceStatus('');
+    inputRef.current?.focus();
+  }
+
+  function dictate() {
+    if (recording) { speech.current?.stop(); return; }
+    const browser = window as Window & { SpeechRecognition?: new () => Dictation; webkitSpeechRecognition?: new () => Dictation };
+    const Recognition = browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
+    if (!Recognition) { setVoiceStatus('Trình duyệt này chưa hỗ trợ nhập giọng nói.'); return; }
+    const recognition = new Recognition();
+    recognition.lang = 'vi-VN';
+    recognition.onresult = event => {
+      const text = event.results[0]?.[0]?.transcript;
+      if (text) setInput(previous => [previous.trim(), text].filter(Boolean).join(' ').slice(0, 500));
+      setVoiceStatus('');
+      inputRef.current?.focus();
+    };
+    recognition.onerror = () => setVoiceStatus('Không nhận được giọng nói. Kiểm tra quyền micrô hoặc nhập tin nhắn.');
+    recognition.onend = () => { setRecording(false); speech.current = null; };
+    try {
+      recognition.start();
+      speech.current = recognition;
+      setRecording(true);
+      setVoiceStatus('Đang nghe. Chạm micrô lần nữa để dừng.');
+    } catch {
+      setVoiceStatus('Không thể mở micrô. Bạn có thể nhập tin nhắn.');
+    }
+  }
+
+  return (
+    <GlassSurface className={`bana-panel ${hasHistory ? 'has-history' : ''} ${workspace ? 'bana-standalone' : ''}`} aria-labelledby="bana-title"
+      onKeyDown={event => { if (event.key === 'Escape') setTray(undefined); }}>
+      {workspace ? <header className="conversation-heading">
+        <div className="conversation-brand">
+          <span className="conversation-avatar" aria-hidden="true" />
+          <div>
+            <h1 id="bana-title">BANA</h1>
+            <a className="conversation-date" href={`#lich-trinh?ngay=${workspace.day}`}><CalendarDays size={13} aria-hidden="true" />{workspace.dateLabel}</a>
+          </div>
+        </div>
+        <div className="conversation-tools">
+          <button className="glass-button" type="button" aria-label="Lịch sử hội thoại" aria-expanded={tray === 'history'} onClick={() => setTray(tray === 'history' ? undefined : 'history')}><History size={17} aria-hidden="true" /><span>Lịch sử</span></button>
+          <GlassButton className="conversation-new" aria-label="Cuộc trò chuyện mới" onClick={newChat}><MessageSquarePlus size={17} aria-hidden="true" /><span>Trò chuyện mới</span></GlassButton>
+          {tray === 'history' && <div className="glass-popover conversation-history" aria-label="Hội thoại đã lưu">
+            <strong>Hội thoại đã lưu</strong>
+            {workspace.threads.length > 0 && <label className="conversation-search"><span className="sr-only">Tìm hội thoại</span><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Tìm hội thoại…" /></label>}
+            {filteredThreads?.length ? filteredThreads.map(thread => (
+              <button key={thread.id} type="button" aria-pressed={thread.id === workspace.activeThread} onClick={() => {
+                workspace.onThread(thread.id);
+                setInput('');
+                setTray(undefined);
+                inputRef.current?.focus();
+              }}>
+                <span>{thread.title}</span><time>{thread.dateLabel}</time>
+              </button>
+            )) : <p>{query ? 'Không tìm thấy hội thoại phù hợp.' : 'Các cuộc trò chuyện của bạn sẽ xuất hiện ở đây.'}</p>}
+          </div>}
+        </div>
+      </header> : <header className="bana-heading">
+        <h2 id="bana-title"><span className="bana-mark"><Sparkle size={17} strokeWidth={1.6} aria-hidden="true" /></span>BANA</h2>
+        <div className="bana-toolbar">
+          {sample && <span className="demo-label">Lịch mẫu</span>}
+          <button type="button" className="icon-plain" aria-label="Tùy chọn hội thoại" aria-expanded={tray === 'menu'} onClick={() => setTray(tray === 'menu' ? undefined : 'menu')}><Ellipsis size={23} /></button>
+          {tray === 'menu' && (
+            <div className="glass-popover chat-menu">
+              <a href={`#bana?ngay=${day}`}>Lịch sử hội thoại</a>
+              {hasHistory && <button type="button" onClick={newChat}>Cuộc trò chuyện mới</button>}
+            </div>
+          )}
+        </div>
+      </header>}
+      <BanaOrb phase={orbPhase} compact={hasHistory} />
+      {hasHistory ? (
+          <motion.div key="history" className="chat-history" ref={historyRef} role="log" aria-label="Hội thoại với BANA" aria-relevant="additions text" layoutScroll
+            onScroll={event => {
+              const area = event.currentTarget;
+              stickToLatest.current = area.scrollHeight - area.scrollTop - area.clientHeight < 72;
+            }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: timing.hover }}>
+            {entries.map(entry => <ChatMessage key={entry.id} entry={entry} decision={entry.proposal && decisions[entry.proposal.id]} canUndo={entry.proposal?.id === undoId}
+              sample={sample} processing={blocked}
+              onDecision={onDecision} onUndo={onUndo} />)}
+            {busy && <div className="chat-thinking" aria-hidden="true"><Sparkle size={15} />Đang xem lịch…</div>}
+          </motion.div>
+        ) : (
+          <motion.div key="intro" className="chat-intro" initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: timing.hover }}>
+            {workspace ? <h2>Mình giúp gì cho bạn?</h2> : <p className="chat-question">Mình giúp gì cho bạn?</p>}
+            {!workspace && <GlassButton className="home-chat-prompt" onClick={() => choosePrompt(quickPrompt ?? prompts[0].text)}>
+              {quickPrompt?.includes('mệt') ? 'Xem lại lịch nghỉ' : quickPrompt ? 'Xem lịch tiếp theo' : 'Xếp giờ làm'} <ArrowRight size={14} aria-hidden="true" />
+            </GlassButton>}
+          </motion.div>
+      )}
+      <div className="composer-area">
+        {phase === 'updating' && <p className="chat-update-label" role="status"><Sparkle size={14} aria-hidden="true" />Đang lưu thay đổi lịch trình…</p>}
+        {onRetry && <div className="chat-retry" role="alert"><span>BANA chưa thể phản hồi.</span><GlassButton onClick={onRetry} disabled={blocked}>Thử lại</GlassButton></div>}
+        {tray === 'prompts' && (
+          <div className="glass-popover prompt-tray" aria-label="Gợi ý tin nhắn">
+            {prompts.map(({ label, text }) => <button key={text} type="button" onClick={() => choosePrompt(text)}><Sparkle size={14} aria-hidden="true" />{label}</button>)}
+          </div>
+        )}
+        {voiceStatus && <p className="voice-status" role="status">{voiceStatus}</p>}
+        <form className="composer" onSubmit={send}>
+          <GlassButton className="add-prompt" aria-label="Gợi ý tin nhắn" aria-expanded={tray === 'prompts'} onClick={() => setTray(tray === 'prompts' ? undefined : 'prompts')}><Plus size={22} strokeWidth={1.7} /></GlassButton>
+          <label className="sr-only" htmlFor="bana-input">Nhắn với BANA</label>
+          {workspace ? <textarea ref={node => { inputRef.current = node; }} id="bana-input" rows={1} value={input} onChange={event => setInput(event.target.value)} maxLength={500}
+            placeholder="Nhắn BANA…" onKeyDown={event => {
+              if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
+              event.preventDefault();
+              event.currentTarget.form?.requestSubmit();
+            }} /> : <input ref={node => { inputRef.current = node; }} id="bana-input" type="text" value={input}
+              onChange={event => setInput(event.target.value)} maxLength={500} placeholder="Nhắn BANA…" autoComplete="off" />}
+          <button className="icon-plain voice-button" type="button" onClick={dictate} aria-label={recording ? 'Dừng ghi âm' : 'Nhập bằng giọng nói'} aria-pressed={recording}>
+            {recording ? <Square size={16} fill="currentColor" /> : <Mic size={19} strokeWidth={1.8} />}
+          </button>
+          {pending ? <GlassButton className="send-message" aria-label="Dừng phản hồi" onClick={onStop}><Square size={16} fill="currentColor" /></GlassButton>
+            : <GlassButton className="send-message" type="submit" aria-label="Gửi tin nhắn" disabled={blocked || !input.trim()}><ArrowUp size={23} strokeWidth={2} /></GlassButton>}
+        </form>
+        {workspace && !hasHistory && <div className="conversation-suggestions" aria-label="Gợi ý hội thoại">
+          {prompts.map(({ label, text }) => <GlassButton key={text} onClick={() => choosePrompt(text)}>{label}</GlassButton>)}
+        </div>}
+        {workspace && sample && <p className="conversation-demo">Lịch mẫu · Lưu trên thiết bị này</p>}
+        {apiConnected && <details className="conversation-demo"><summary>Quyền riêng tư</summary><p>Dịch vụ BANA nhận tin nhắn, ngày và các khung giờ đã ẩn danh để đưa ra đề xuất.</p></details>}
+        {otherRequest && <p className="conversation-demo" role="status">BANA đang trả lời ở cuộc trò chuyện khác.</p>}
+        <span className="sr-only" role="status">{phaseLabels[orbPhase] ?? (pending ? 'Đang gửi tin nhắn' : '')}</span>
+      </div>
+    </GlassSurface>
+  );
+}

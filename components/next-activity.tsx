@@ -1,0 +1,165 @@
+import { ArrowUpRight, Check, ChevronDown, Clock3, LockKeyhole, Sparkles } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { forwardRef, useId, useRef, useState, type ReactNode } from 'react';
+import { activityKind, activityKinds, canEditActivity, canManageActivity, clock, formatDay, formatDuration, isPending, isWorkActivity, nextActivity, ordered, type Activity } from '../lib/plan';
+import { GlassSurface } from './glass';
+import { activityIcons } from './icons';
+import { layoutSpring, timing } from './member-motion';
+
+interface ActivityProps {
+  activity: Activity;
+  next: boolean;
+  changed: boolean;
+  expanded: boolean;
+  onExpand: () => void;
+  onToggle: () => void;
+  onRemove?: () => void;
+  onEdit?: () => void;
+  showWorkKind?: boolean;
+  label?: string;
+  startsIn?: number;
+  past: boolean;
+  onLock?: () => void;
+  onSkip?: () => void;
+  editUrl?: string;
+  banaUrl?: string;
+}
+
+const TimelineItem = forwardRef<HTMLLIElement, ActivityProps>(function TimelineItem(
+  { activity, next, changed, expanded, onExpand, onToggle, onRemove, onEdit, showWorkKind, label, startsIn, past, onLock, onSkip, editUrl, banaUrl }, ref,
+) {
+  const Icon = activityIcons[activity.icon];
+  const detail = useId();
+  const reducedMotion = useReducedMotion();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const overnight = activity.start + activity.duration >= 1440;
+  const kind = activityKind(activity);
+  return (
+    <motion.li ref={ref} layout="position" initial={{ opacity: 0, y: 10, scale: .985 }} animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: -5, scale: .985 }} transition={{ layout: layoutSpring, duration: timing.hover, ease: timing.ease }}
+      className="timeline-item" data-activity={activity.id} data-past={past || undefined}>
+      <span className={`timeline-node ${next ? 'node-next' : ''} ${activity.completed ? 'node-done' : ''}`} aria-hidden="true" />
+      <div className={`activity-card ${next ? 'activity-next' : ''} ${activity.completed ? 'activity-done' : ''} ${changed ? 'activity-updated' : ''}`}>
+        <button ref={trigger} className="activity-trigger" type="button" onClick={() => { setConfirmDelete(false); onExpand(); }}
+          aria-expanded={expanded} aria-controls={expanded ? detail : undefined}>
+          <span className="activity-icon"><Icon size={21} strokeWidth={1.55} aria-hidden="true" /></span>
+          <span className="activity-copy">
+            {next && <span className="activity-focus-label">{label}
+              {activity.locked && <LockKeyhole size={11} aria-label="Đã khóa" />}
+            </span>}
+            <span className="activity-time"><time>{clock(activity.start)}</time>{!next && !overnight && ` – ${clock(activity.start + activity.duration)}`}
+              {showWorkKind && kind !== 'personal' && <span className="activity-kind"><span aria-hidden="true">·</span> {activityKinds[kind].label}</span>}
+            </span>
+            <strong>{activity.title}</strong>
+            {next && <span className="activity-meta">{formatDuration(activity.duration)}
+              {startsIn !== undefined && startsIn > 0 && startsIn <= 180 && ` · Còn ${formatDuration(startsIn)}`}
+            </span>}
+          </span>
+          {!next && label && <span className="activity-status">{label}</span>}
+          {activity.completed && <span className="done-icon"><Check size={14} aria-hidden="true" /><span className="sr-only">Đã hoàn thành</span></span>}
+          <ChevronDown className="activity-chevron" size={16} strokeWidth={1.55} aria-hidden="true" />
+        </button>
+        <AnimatePresence initial={false}>
+          {expanded && (
+            <motion.div id={detail} className="activity-detail" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: reducedMotion ? 0 : timing.hover, ease: timing.ease }}>
+              <div className="activity-detail-line">
+                <span><Clock3 size={14} aria-hidden="true" />{overnight ? `Đến ${clock(activity.start + activity.duration)} hôm sau` : formatDuration(activity.duration)}
+                  {showWorkKind && kind !== 'personal' && (activity.locked ? ' · Đã khóa' : activity.window ? ' · Linh hoạt' : ' · Cố định')}</span>
+                <div className="activity-detail-actions">
+                  {onEdit && <button type="button" onClick={onEdit}>Dời lịch</button>}
+                  {editUrl && <a href={editUrl}>Dời lịch</a>}
+                  {banaUrl && <a href={banaUrl}><Sparkles size={13} aria-hidden="true" />Hỏi BANA</a>}
+                  {onLock && <button type="button" onClick={onLock}><LockKeyhole size={13} aria-hidden="true" />{activity.locked ? 'Mở khóa' : 'Khóa lịch'}</button>}
+                  {onRemove && (confirmDelete ? <>
+                    <button type="button" className="activity-delete" onClick={() => { setConfirmDelete(false); onRemove(); }}>Xác nhận xóa</button>
+                    <button type="button" ref={button => { button?.focus({ preventScroll: true }); }}
+                      onClick={() => { setConfirmDelete(false); trigger.current?.focus(); }}>Hủy xóa</button>
+                  </> : <button type="button" onClick={() => setConfirmDelete(true)}>Xóa hoạt động</button>)}
+                  {!activity.skipped && <button type="button" onClick={onToggle}>{activity.completed ? 'Bỏ đánh dấu' : 'Hoàn thành'}</button>}
+                  {onSkip && !activity.completed && <button type="button" onClick={onSkip}>{activity.skipped ? 'Khôi phục' : 'Bỏ qua hôm nay'}</button>}
+                </div>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+    </motion.li>
+  );
+});
+
+interface TimelineProps {
+  activities: Activity[];
+  day: string;
+  today: string;
+  tomorrow?: string;
+  changed: readonly string[];
+  moved?: readonly string[];
+  minute: number;
+  onToggle: (id: string) => void;
+}
+
+type ScheduleProps = TimelineProps & (
+  { full?: false; onDay: (day: string) => void } |
+  { full: true; actions: ReactNode; tools: ReactNode; editor?: ReactNode; workOnly?: boolean; onRemove: (id: string) => void; onEdit: (activity: Activity) => void; onLock: (id: string) => void; onSkip: (id: string) => void }
+);
+
+export function NextActivity(props: ScheduleProps) {
+  const { activities, day, today, tomorrow, changed, moved, minute, full, onToggle } = props;
+  const [selection, setSelection] = useState<{ day: string; id: string }>();
+  const expanded = selection?.day === day ? selection.id : undefined;
+  const sorted = ordered(full && props.workOnly ? activities.filter(isWorkActivity) : activities);
+  const pending = sorted.some(isPending);
+  const next = nextActivity(sorted, day, today, minute);
+  const upcoming = sorted.filter(item => isPending(item) &&
+    (day > today || day === today && item.start + item.duration > minute));
+  const earlier = sorted.filter(item => !upcoming.includes(item));
+  const recent = Math.max(1, 4 - upcoming.length);
+  const visible = full ? sorted : [...upcoming, ...earlier.slice(-recent).reverse()];
+  return (
+    <GlassSurface className={`schedule-panel ${full ? 'schedule-full' : ''}`} aria-labelledby="schedule-title">
+      <header className="panel-heading schedule-heading">
+        <h2 id="schedule-title">{full ? formatDay(day, true) : 'Lịch trình tiếp theo'}</h2>
+        {full ? props.actions : <label className="day-select">
+          <span className="sr-only">Ngày trong lịch trình</span>
+          <select value={day} onChange={event => props.onDay(event.target.value)}>
+            <option value={today}>Hôm nay</option>
+            {tomorrow && <option value={tomorrow}>Ngày mai</option>}
+          </select>
+          <ChevronDown size={15} aria-hidden="true" />
+        </label>}
+      </header>
+      {full && <>{props.tools}{props.editor}</>}
+      {!full && day && day === today && <div className="timeline-now"><span aria-hidden="true" /> Bây giờ <time>{clock(minute)}</time></div>}
+      {visible.length > 0 && <motion.ol layoutScroll className="timeline" key={day}>
+        <AnimatePresence initial={false} mode="popLayout">
+          {visible.map(activity => {
+            const isNext = activity.id === next?.id;
+            const running = day === today && minute >= activity.start && isNext;
+            const label = isNext ? running ? 'Đang đến giờ' : 'Tiếp theo'
+              : activity.skipped ? 'Đã bỏ qua' : !activity.completed ? activity.locked ? 'Đã khóa'
+                : moved?.includes(activity.id) ? 'Đã dời' : !upcoming.includes(activity) ? 'Đã qua' : undefined : undefined;
+            return (
+            <TimelineItem key={activity.id} activity={activity} next={activity.id === next?.id} changed={changed.includes(activity.id)}
+              label={label} startsIn={day === today ? activity.start - minute : undefined} past={!upcoming.includes(activity) && !activity.completed}
+              expanded={activity.id === expanded} onExpand={() => setSelection(activity.id === expanded ? undefined : { day, id: activity.id })}
+              onToggle={() => onToggle(activity.id)}
+              showWorkKind={full}
+              onEdit={full && canEditActivity(activity) ? () => props.onEdit(activity) : undefined}
+              onLock={full && activity.id !== 'sleep' ? () => props.onLock(activity.id) : undefined}
+              onSkip={full && !activity.locked && activity.id !== 'sleep' ? () => props.onSkip(activity.id) : undefined}
+              editUrl={!full && isPending(activity) && canEditActivity(activity) && day ? `#lich-trinh?ngay=${day}&sua=${activity.id}` : undefined}
+              banaUrl={!full && isPending(activity) && day ? `#bana?ngay=${day}&goi-y=${activity.id}` : undefined}
+              onRemove={full && !activity.locked && canManageActivity(activity) ? () => props.onRemove(activity.id) : undefined} />
+            );
+          })}
+        </AnimatePresence>
+      </motion.ol>}
+      {!sorted.length && <p className="schedule-empty">{full && props.workOnly ? 'Chưa có công việc.' : 'Chưa có hoạt động.'}</p>}
+      {sorted.length > 0 && !pending && <p className="schedule-empty" role="status">{sorted.every(item => item.completed) ? 'Đã hoàn thành lịch trình.' : 'Không còn hoạt động chờ thực hiện.'}</p>}
+      {!full && pending && !next && <p className="schedule-empty">Không còn hoạt động sắp tới.</p>}
+      {!full && day && <footer className="schedule-footer"><a href={`#lich-trinh?ngay=${day}`}>Xem cả ngày <ArrowUpRight size={15} aria-hidden="true" /></a></footer>}
+    </GlassSurface>
+  );
+}
