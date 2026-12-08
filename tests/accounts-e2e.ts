@@ -176,6 +176,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Initial accounts,
     await adminPage.goto(site + '/admin/login');
     await adminPage.getByLabel('Tên đăng nhập hoặc email').fill('TranBaHieu');
     await adminPage.getByLabel('Mật khẩu').fill(adminPassword);
+    await adminPage.getByRole('button', { name: 'Đăng nhập' }).click();
     await adminPage.getByLabel('Mã xác thực 6 số').fill(totp(seeded.admin.totpSecret, currentStep()));
     await adminPage.getByRole('button', { name: 'Đăng nhập' }).click();
     await adminPage.getByRole('heading', { name: 'Tổng quan' }).waitFor();
@@ -185,6 +186,27 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Initial accounts,
     assert.deepEqual(listed.filter(row => row.testAccount).map(row => row.username).sort(), ['test1', 'test2', 'test3', 'test4', 'test5']);
     await adminPage.goto(site + '/admin/members');
     assert.equal(await adminPage.getByText('Thử nghiệm', { exact: true }).count(), 5);
+
+    // Only an explicitly configured owner may complete the form with a password alone.
+    const [identity] = await sql("SELECT id FROM bfit_member.admin_users WHERE username = 'tranbahieu'");
+    const passwordOnlyKey = 'admin-password-only:' + identity.id;
+    await sql('INSERT INTO bfit_member.app_keys (name, value) VALUES ($1,$2)', [passwordOnlyKey, 'enabled']);
+    const passwordOnly = await context();
+    const passwordOnlyPage = await passwordOnly.newPage();
+    await passwordOnlyPage.goto(site + '/admin/login');
+    await passwordOnlyPage.getByLabel('Tên đăng nhập hoặc email').fill('tranbahieu');
+    await passwordOnlyPage.getByLabel('Mật khẩu').fill(adminPassword);
+    await passwordOnlyPage.getByRole('button', { name: 'Đăng nhập' }).click();
+    await passwordOnlyPage.getByRole('heading', { name: 'Tổng quan' }).waitFor();
+    assert.equal((await passwordOnly.request.get(site + '/api/admin/members')).status(), 200);
+    await passwordOnly.request.post(site + '/api/admin/session', { headers, data: { action: 'logout' } });
+    await sql('DELETE FROM bfit_member.app_keys WHERE name = $1', [passwordOnlyKey]);
+    const restoredMfa = await passwordOnly.request.post(site + '/api/admin/session', {
+      headers, data: { action: 'login', email: 'tranbahieu', password: adminPassword },
+    });
+    assert.equal(restoredMfa.status(), 428);
+    assert.equal((await passwordOnly.request.get(site + '/api/admin/members')).status(), 401);
+    await passwordOnly.close();
 
     // test1 signs in through the form with the username and lands on onboarding.
     const members: BrowserContext[] = [];

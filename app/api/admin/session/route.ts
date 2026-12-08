@@ -8,7 +8,7 @@ import { readJson, withAccountStorage } from '../../../../lib/server/http';
 
 export const runtime = 'nodejs';
 const schema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('login'), email: z.string().trim().min(1).max(254), password: z.string().min(1).max(128), code: z.string().regex(/^\d{6}$/) }),
+  z.object({ action: z.literal('login'), email: z.string().trim().min(1).max(254), password: z.string().min(1).max(128), code: z.string().regex(/^\d{6}$/).optional() }),
   z.object({ action: z.literal('logout') }),
   z.object({ action: z.literal('password'), current: z.string().min(1).max(128), next: z.string().min(12).max(128) }),
 ]);
@@ -17,7 +17,7 @@ const POSTHandler = async (request: NextRequest) => {
   if (!authorizedOrigin(request)) return adminError('Không thể xác minh nguồn yêu cầu.', 403);
   const body = await readJson(request, 2048);
   const input = schema.safeParse(body.value);
-  if (body.tooLarge || !input.success) return adminError('Kiểm tra tên đăng nhập hoặc email, mật khẩu và mã xác thực 6 số.', 400);
+  if (body.tooLarge || !input.success) return adminError('Kiểm tra thông tin đăng nhập đã nhập.', 400);
   const cookie = { httpOnly: true, sameSite: 'strict' as const, secure: (process.env.BFIT_APP_ORIGIN || request.nextUrl.origin).startsWith('https:'), path: '/' };
   const response = NextResponse.json({ ok: true }, { headers: adminHeaders });
   const token = request.cookies.get(adminCookie)?.value;
@@ -38,13 +38,17 @@ const POSTHandler = async (request: NextRequest) => {
   const { email, password, code } = input.data;
   if (!await allowAdminAttempt(email)) return adminError('Có quá nhiều lần thử. Hãy quay lại sau ít phút.', 429);
   const admin = await verifyAdmin(email, password, code);
+  if (admin === 'mfa-required') return adminError('Nhập mã từ ứng dụng xác thực.', 428);
   if (!admin) {
     await logEvent({ actor: 'unknown', source: 'ADMIN', event: 'admin.login', outcome: 'rejected', summary: 'Đăng nhập quản trị không thành công.' });
     return adminError('Thông tin đăng nhập hoặc mã xác thực chưa đúng.', 401);
   }
+  const session = await startAdminSession(admin);
+  if (!session) return adminError('Thông tin đăng nhập đã thay đổi. Hãy thử lại.', 409);
   await endAdminSession(token);
-  response.cookies.set(adminCookie, await startAdminSession(admin), { ...cookie, maxAge: adminSessionSeconds });
-  await logEvent({ actor: admin.email, source: 'ADMIN', event: 'admin.login', outcome: 'ok', summary: 'Đăng nhập quản trị với xác thực hai lớp.' });
+  response.cookies.set(adminCookie, session, { ...cookie, maxAge: adminSessionSeconds });
+  await logEvent({ actor: admin.email, source: 'ADMIN', event: 'admin.login', outcome: 'ok',
+    summary: admin.method === 'totp' ? 'Đăng nhập quản trị với xác thực hai lớp.' : 'Đăng nhập quản trị bằng mật khẩu theo thiết lập của tài khoản.' });
   return response;
 };
 

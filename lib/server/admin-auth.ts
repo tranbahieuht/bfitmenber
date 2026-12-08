@@ -11,6 +11,12 @@ export type AdminRole = 'owner' | 'coach';
 // `owner` is the super_admin role: every member, coach management, deletion and BANA intervention.
 // `email` holds the admin's display identity: the username when one is set.
 export interface Admin { id: string; email: string; role: AdminRole }
+type VerifiedAdmin = Admin & { verifier: string; method: 'password' | 'totp' };
+
+const passwordOnlyPrefix = 'admin-password-only:';
+const passwordOnly = !process.env.VERCEL_ENV || process.env.VERCEL_ENV === 'production' ? `m.role = 'owner' AND EXISTS (
+  SELECT 1 FROM bfit_member.app_keys k WHERE k.name = '${passwordOnlyPrefix}' || m.id AND k.value = 'enabled'
+)` : 'false';
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
@@ -96,6 +102,7 @@ export async function resetAdminCredentials(id: string, password: string) {
     const rows = await query<{ email: string; username: string | null }>(`UPDATE bfit_member.admin_users SET salt = $1, verifier = $2, mfa = $3, last_step = 0,
       status = 'active' WHERE id = $4 RETURNING email, username`, [salt, verifier, secret, id]);
     await query('DELETE FROM bfit_member.admin_sessions WHERE admin_id = $1', [id]);
+    if (rows.length) await query('DELETE FROM bfit_member.app_keys WHERE name = $1', [passwordOnlyPrefix + id]);
     return rows[0] ? { secret, uri: provisioningUri(rows[0].username ?? rows[0].email, secret) } : undefined;
   });
 }
@@ -106,26 +113,36 @@ export async function allowAdminAttempt(email: string) {
 }
 
 // `email` may be the admin's email or username.
-export async function verifyAdmin(email: string, password: string, code: string) {
-  const [row] = await accountRows<{ id: string; email: string; role: AdminRole; salt: string; verifier: string; mfa: string; status: string }>(
-    `SELECT id, COALESCE(username, email) AS email, role, salt, verifier, mfa, status FROM bfit_member.admin_users WHERE ${parseIdentifier(email)?.kind === 'username' ? 'username' : 'email'} = $1`,
-    [email.trim().toLowerCase()]);
+export async function verifyAdmin(email: string, password: string, code?: string): Promise<VerifiedAdmin | 'mfa-required' | undefined> {
+  const identifier = parseIdentifier(email);
+  const column = identifier?.kind === 'username' ? 'm.username' : 'm.email';
+  const [row] = identifier ? await accountRows<{ id: string; email: string; role: AdminRole; salt: string; verifier: string; mfa: string; status: string; password_only: boolean | number }>(
+    `SELECT m.id, COALESCE(m.username, m.email) AS email, m.role, m.salt, m.verifier, m.mfa, m.status,
+      ${passwordOnly} AS password_only FROM bfit_member.admin_users m WHERE ${column} = $1`, [identifier.value]) : [];
   const calculated = await derive(password, row?.salt ?? '0'.repeat(32));
   const expected = Buffer.from(row?.verifier ?? '00'.repeat(32), 'hex');
   if (!row || row.status !== 'active' || expected.length !== calculated.length || !timingSafeEqual(expected, calculated)) return undefined;
+  const identity = { id: row.id, email: row.email, role: row.role, verifier: row.verifier };
+  if (row.password_only) return { ...identity, method: 'password' };
+  if (code === undefined) return 'mfa-required';
   const step = matchingStep(row.mfa, code);
   if (step === undefined) return undefined;
   // Each code is accepted once.
-  const claimed = await accountRows('UPDATE bfit_member.admin_users SET last_step = $1 WHERE id = $2 AND last_step < $1 RETURNING id', [step, row.id]);
-  return claimed.length ? { id: row.id, email: row.email, role: row.role } : undefined;
+  const claimed = await accountRows(`UPDATE bfit_member.admin_users SET last_step = $1
+    WHERE id = $2 AND last_step < $1 AND verifier = $3 AND status = 'active' RETURNING id`, [step, row.id, row.verifier]);
+  return claimed.length ? { ...identity, method: 'totp' } : undefined;
 }
 
-export async function startAdminSession(admin: Admin) {
+export async function startAdminSession(admin: VerifiedAdmin) {
   const token = randomBytes(32).toString('base64url');
   const now = Date.now();
   await accountRows('DELETE FROM bfit_member.admin_sessions WHERE expires <= $1', [now]);
-  await accountRows('INSERT INTO bfit_member.admin_sessions (digest, admin_id, expires) VALUES ($1,$2,$3)', [digest(token), admin.id, now + adminSessionSeconds * 1000]);
-  return token;
+  const sessions = await accountRows(`INSERT INTO bfit_member.admin_sessions (digest, admin_id, expires)
+    SELECT $1, verified.id, $2 FROM (
+      SELECT m.id FROM bfit_member.admin_users m WHERE m.id = $3 AND m.verifier = $4 AND m.status = 'active'
+        AND ($5 = 'totp' OR (${passwordOnly})) FOR UPDATE OF m
+    ) verified RETURNING digest`, [digest(token), now + adminSessionSeconds * 1000, admin.id, admin.verifier, admin.method]);
+  return sessions.length ? token : undefined;
 }
 
 export async function endAdminSession(token?: string) {

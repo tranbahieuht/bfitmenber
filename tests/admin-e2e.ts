@@ -194,6 +194,10 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     await ownerPage.goto(site + '/admin/login');
     await ownerPage.getByLabel('Tên đăng nhập hoặc email').fill(ownerEmail);
     await ownerPage.getByLabel('Mật khẩu').fill(ownerPassword);
+    assert.equal(await ownerPage.getByLabel('Mã xác thực 6 số').count(), 0);
+    await ownerPage.getByRole('button', { name: 'Đăng nhập' }).click();
+    await ownerPage.getByLabel('Mã xác thực 6 số').waitFor();
+    assert.equal((await ownerContext.request.get(site + '/api/admin/members')).status(), 401);
     const step = currentStep();
     await ownerPage.getByLabel('Mã xác thực 6 số').fill(totp(owner.totpSecret, step + 9));
     await ownerPage.getByRole('button', { name: 'Đăng nhập' }).click();

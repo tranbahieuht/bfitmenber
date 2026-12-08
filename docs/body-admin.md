@@ -25,7 +25,8 @@ BMI is shown only for members aged 18 or over, as a reference. Nothing is inferr
 
 ## Admin access
 
-- Admin identities live in `admin_users`, separate from members. Passwords are scrypt verifiers; a TOTP code is required at every sign-in and each code is accepted once. Sessions last 12 hours in an `HttpOnly`, `SameSite=Strict` cookie, are deleted on sign-out and on password change.
+- Admin identities live in `admin_users`, separate from members. Passwords are scrypt verifiers. The sign-in form requests TOTP after a valid password, and each code is accepted once. Sessions last 12 hours in an `HttpOnly`, `SameSite=Strict` cookie, are deleted on sign-out and on password change.
+- A database operator can explicitly enable password-only access for a specific owner via the private `app_keys` entry `admin-password-only:<admin-id>` with value `enabled`. This exception applies to Production and isolated local runs. Preview and coach accounts require TOTP. Resetting an owner with `--reset-admin` removes their exception and revokes sessions.
 - Roles: **owner**, shown as *Super admin* (all members, coach management, permanent deletion, BANA intervention) and **coach** (assigned members only). Unassigned and unknown members both return 404.
 - Admins and members sign in with a username or an email. Usernames are lower-case, 3–32 characters (a–z, 0–9, `.`, `_`, `-`), unique per table. Username-only accounts get a `*.bfit.invalid` placeholder address that never receives mail; invitations and resets for them return a single-use link to the admin instead.
 - Every admin page checks the session on the server before reading data. Every admin API checks origin, session, rate limit (240/min), role and member access.
