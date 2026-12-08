@@ -70,6 +70,9 @@ const TimelineItem = forwardRef<HTMLLIElement, ActivityProps>(function TimelineI
           {activity.completed && <span className="done-icon"><Check size={14} aria-hidden="true" /><span className="sr-only">Đã hoàn thành</span></span>}
           <ChevronDown className="activity-chevron" size={16} strokeWidth={1.55} aria-hidden="true" />
         </button>
+        {next && !expanded && !activity.completed && !activity.skipped && startsIn !== undefined && startsIn <= 0 && <div className="activity-quick-action">
+          <button type="button" className="glass-button" onClick={onToggle}><Check size={15} aria-hidden="true" />Hoàn thành</button>
+        </div>}
         <AnimatePresence initial={false}>
           {expanded && (
             <motion.div id={detail} className="activity-detail" initial={{ height: 0, opacity: 0 }} animate={{ height: 'auto', opacity: 1 }} exit={{ height: 0, opacity: 0 }}
@@ -136,8 +139,7 @@ export function NextActivity(props: ScheduleProps) {
   const upcoming = sorted.filter(item => isPending(item) &&
     (day > today || day === today && item.start + item.duration > minute));
   const earlier = sorted.filter(item => !upcoming.includes(item));
-  const recent = Math.max(1, 4 - upcoming.length);
-  const visible = full ? sorted : [...upcoming, ...earlier.slice(-recent).reverse()];
+  const visible = full ? sorted : upcoming.length ? upcoming.slice(0, 3) : earlier.slice(-1);
   return (
     <GlassSurface className={`schedule-panel ${full ? 'schedule-full' : ''}`} aria-labelledby="schedule-title">
       <header className="panel-heading schedule-heading">

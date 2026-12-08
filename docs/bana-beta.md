@@ -52,7 +52,7 @@ All private writes use the session cookie and a matching origin, with request-si
 
 | Endpoint | Contract |
 | --- | --- |
-| `POST /api/session` | Register, log in, log out, or confirm account deletion with the account password. |
+| `POST /api/session` | Register, log in, log out, confirm account deletion, request a password reset, or redeem a password-reset link. |
 | `GET /api/member` | Read the current authorized account, revision and personal state. |
 | `PUT /api/member` | Update allowed editable fields and daily completion. Server-managed life data, conversations, programmes and audit history are carried forward from stored state. |
 | `PATCH /api/member` | Save onboarding, approve a week, place a work block, accept or dismiss a BANA proposal, or undo a valid schedule version. |
@@ -61,10 +61,16 @@ All private writes use the session cookie and a matching origin, with request-si
 
 `tasks.preview` returns proposed changes, unscheduled tasks and `planKey`. `tasks.apply` expects `expectedRevision` and `expectedPlan`. `movement.preview` and `movement.defer` use the same preview verification for a workout transfer. `movement.undo` restores a valid previous schedule. A BANA task draft may be imported once by its owner during its validity window. Member actions and provider output are validated against separate schemas.
 
+The chat workspace applies an accepted single-date task draft through the same preview and apply commands as TimeLife. It records the resulting proposal ID so the confirmation and undo link survive a reload. When an unexpected meeting needs a limited adjustment outside the original meal window, BANA proposes a one-day exception and preserves meal duration, protected rest and locked commitments.
+
+Journey uses the current execution plan and the approved daily baseline. An observed day with zero completed activities stays distinct from an unobserved day. A deferred workout follows its replacement date and a recorded recovery hold removes that workout from the affected denominator. Check-ins and notes are stored together and inform future weekly adjustments.
+
+Password recovery responds uniformly for valid email inputs, rate-limits submission, and delivers an expiring link via Resend. The database stores only token hashes. A successful reset updates the password verifier and removes account sessions in one transaction. [OWASP password recovery guidance](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html)
+
 The optional HTTPS intent adapter receives bounded JSON and returns an object accepted by `intentSchema` in `lib/server/bana-service.ts`. Direct OpenAI requests use strict structured output, `store: false` and an upstream event stream. BFit validates the completed provider event and executes locally. The Member interface receives processing stages and the persisted result, while intermediate provider content stays on the server. [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create) · [Streaming events](https://developers.openai.com/api/reference/resources/responses/streaming-events)
 
 ## SQLite migration
 
 `lib/server/account-storage.ts` retains the current local `members` and `sessions` tables. Migration 1 adds an account-scoped action receipt table and indexes, sets `PRAGMA user_version`, and preserves old account JSON. New fields are optional. Receipts store a request fingerprint and action type without conversation bodies, passwords or detailed health values.
 
-The account JSON update uses a compare-and-swap revision. When a receipt is required, both writes share a SQLite transaction. Keep one writable, private, persistent data volume for the application instance. Back up that volume before enabling a new app build. A rollback should use a previous application build that understands the existing account format or restore a separately verified snapshot.
+Migration 2 adds hashed password-reset tokens with a foreign key and expiry index. The account JSON update uses a compare-and-swap revision. When a receipt is required, both writes share a SQLite transaction. Keep one writable, private, persistent data volume for the application instance. Back up that volume before enabling a new app build. A rollback should use a previous application build that understands the existing account format or restore a separately verified snapshot.

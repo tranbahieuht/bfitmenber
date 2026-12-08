@@ -41,6 +41,8 @@ export interface LifeProfile {
 }
 
 export interface CheckInValues {
+  fatigue?: number;
+  programFit?: number;
   mood?: number;
   energy?: number;
   stress?: number;
@@ -147,17 +149,20 @@ export interface DeferredWorkout {
 export type WorkoutPreview = Pick<DeferredWorkout, 'sourceDay' | 'targetDay' | 'before' | 'target'>;
 
 export interface LifeState {
+  communicationStyle?: 'concise' | 'supportive';
   profile?: LifeProfile;
   profileSource?: Partial<Record<keyof LifeProfile, { at: number; source: 'member'; confidence: 'confirmed' }>>;
   consentAt?: number;
   memories?: LifeMemory[];
   learnFromActivity?: boolean;
   checkIns?: Record<string, LifeCheckIn>;
+  movementHolds?: Record<string, string[]>;
   feedback?: Record<string, Record<string, ActivityFeedback>>;
   meals?: Record<string, MealLog[]>;
   deferred?: DeferredWorkout[];
   tasks?: LifeTask[];
   acceptedTaskDrafts?: Record<string, number>;
+  taskSchedules?: Record<string, string>;
   notices?: LifeNotice[];
   noticePreferences?: NoticePreferences;
 }

@@ -17,13 +17,18 @@ type Result = { state: MemberState; plan?: TimeLifePlan; planKey?: string; worko
 
 function guardMovement(member: MemberState, days: string[], clock: LifeClock) {
   let overrides = member.days;
+  const movementHolds = { ...member.life?.movementHolds };
   for (const day of days) {
     const current = planFor(member, day, clock.today);
     const activities = current.activities.map(item => item.category === 'movement' && isPending(item) && !item.locked && !isProtected(item) &&
       (day > clock.today || item.start >= clock.minute) ? { ...item, skipped: true } : item);
-    if (activities.some((item, i) => item !== current.activities[i])) overrides = { ...overrides, [day]: { ...current, activities } };
+    const held = activities.filter((item, i) => item !== current.activities[i]).map(item => item.id);
+    if (held.length) {
+      movementHolds[day] = [...new Set([...(movementHolds[day] ?? []), ...held])];
+      overrides = { ...overrides, [day]: { ...current, activities } };
+    }
   }
-  return overrides === member.days ? member : { ...member, days: overrides };
+  return overrides === member.days ? member : { ...member, days: overrides, life: { ...member.life, movementHolds } };
 }
 
 export function protectFutureMovement(member: MemberState, clock: LifeClock) {
@@ -110,7 +115,8 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
     case 'check-in': {
       if (action.day > today) return { issue: 'Chọn hôm nay hoặc một ngày đã qua để ghi nhận.' };
       const current = life.checkIns?.[action.day];
-      next = { ...member, life: { ...life, checkIns: { ...life.checkIns, [action.day]: { ...current, ...action.values, at, source: 'member' } } } };
+      if (action.values) next = { ...next, life: { ...life, checkIns: { ...life.checkIns, [action.day]: { ...current, ...action.values, at, source: 'member' } } } };
+      if (action.note !== undefined) next = { ...next, reflections: { ...next.reflections, [action.day]: action.note } };
       if (action.day === today && recoveryStatus(next, today) === 'rest') next = guardMovement(next, [today], clock);
       break;
     }
@@ -131,6 +137,9 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
       break;
     case 'learning':
       next = { ...member, life: { ...life, learnFromActivity: action.enabled } };
+      break;
+    case 'communication':
+      next = { ...member, life: { ...life, communicationStyle: action.style } };
       break;
     case 'task.save': {
       const tasks = life.tasks ?? [];
@@ -169,12 +178,19 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
       const { plan, draft } = planMemberDay(scheduledMember, action.day, today, minute);
       const planKey = actionFingerprint({ plan, frames: draft.workFrames, basis: draft.basis });
       if (action.type === 'tasks.preview') return { state: member, plan, planKey };
+      const sourceId = action.draftId;
+      if (sourceId && (!life.acceptedTaskDrafts?.[sourceId] || !Object.values(member.chats).some(entries =>
+        entries.some(entry => entry.role === 'bana' && entry.taskDraft?.id === sourceId &&
+          entry.taskDraft.tasks.every(task => task.day === action.day))))) {
+        return { issue: 'Không tìm thấy danh sách công việc cho ngày này.', status: 409 };
+      }
       if (action.expectedPlan !== planKey) return { issue: 'Giờ trống đã thay đổi. Hãy xem lại bản đề xuất trước khi áp dụng.', status: 409, plan };
       if (plan.status === 'infeasible') return { issue: 'Lịch thiếu thời gian hoặc dữ liệu. Xem các việc cần điều chỉnh trước khi lưu.', plan };
       if (!plan.changes.length) return { state: member, plan };
       const updated = validateSchedule(scheduledMember, draft, today);
       if (!updated || updated.activities.length > 288) return { issue: 'Lịch hiện tại đã thay đổi. Hãy tạo lại bản xem trước.', status: 409 };
       next = recordSchedule(scheduledMember, draft, updated, at);
+      if (action.draftId) next = { ...next, life: { ...next.life, taskSchedules: { ...life.taskSchedules, [action.draftId]: draft.id } } };
       return { state: addNotices(next, today, minute, at, action.day === today), plan };
     }
     case 'meal.save': {

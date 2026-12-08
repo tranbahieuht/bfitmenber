@@ -242,6 +242,47 @@ main:focus { outline: none; }
 .sidebar-profile strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-profile strong { font-size: 13px; font-weight: 600; }
 .sidebar-profile > svg { color: var(--titanium); }
+.account-anchor { position: relative; min-width: 0; }
+.account-sidebar { margin-top: auto; }
+.account-sidebar .sidebar-profile { width: 100%; color: inherit; text-align: left; }
+.account-compact .top-profile { padding: 0; border: 0; color: inherit; background: transparent; cursor: pointer; }
+.account-anchor .account-popover {
+  width: min(280px, calc(100vw - 32px));
+  z-index: 12;
+  padding: 7px;
+  border-radius: 19px;
+  background: linear-gradient(145deg, #323640fa, #191d26fb 77%);
+  animation: account-in .17s ease-out both;
+}
+.account-sidebar .account-popover { inset: auto auto calc(100% + 10px) 0; }
+.account-compact .account-popover { inset: calc(100% + 10px) 0 auto auto; }
+.account-menu-name { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 9px; align-items: center; padding: 9px; border-bottom: 1px solid #c7d6ef25; }
+.account-menu-name strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-popover > a, .account-popover > button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 42px;
+  width: 100%;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 10px;
+  color: #e3e9f5;
+  text-align: left;
+  background: transparent;
+  transition: background .18s ease;
+}
+.account-popover > :is(a, button):hover { background: #bdcde723; }
+.account-popover > button:last-child { color: #e4bdbd; }
+.account-sections { display: flex; flex-wrap: wrap; gap: 5px 16px; border-bottom: 1px solid #c6d6f128; }
+.account-sections a { padding: 9px 4px; color: #bcc7d8; border-bottom: 2px solid transparent; }
+.account-sections a[aria-current='page'] { color: #f1f5ff; border-bottom-color: #bbcef2; }
+.entry-text-action { border: 0; padding-block: 8px; background: transparent; color: #c9d7ee; text-decoration: underline; text-underline-offset: 3px; }
+.account-support { display: grid; justify-items: start; gap: 15px; }
+.activity-quick-action { padding: 0 12px 11px; }
+[data-page='cai-dat'] .settings-grid { grid-template-columns: minmax(0, 1fr); }
+@keyframes account-in { from { opacity: 0; transform: translateY(4px) scale(.99); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .account-anchor .account-popover { animation: none; } }
 .member-avatar {
   display: block;
   aspect-ratio: 1;
@@ -311,7 +352,7 @@ main:focus { outline: none; }
 .activity-feedback { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .activity-feedback select { background: #182131; color: var(--text); padding: 5px; border: 1px solid #dae3f955; border-radius: 7px; }
 .page-content { display: grid; gap: var(--panel-gap); }
-.today-grid { display: grid; grid-template-columns: minmax(0, 45fr) minmax(0, 55fr); gap: var(--panel-gap); }
+.today-grid { display: grid; grid-template-columns: minmax(0, 55fr) minmax(0, 45fr); gap: var(--panel-gap); }
 
 .bana-panel {
   --edge-top: 22%;
@@ -692,8 +733,8 @@ main:focus { outline: none; }
     bottom: max(9px, env(safe-area-inset-bottom)); left: max(10px, calc((100vw - 650px) / 2));
     min-height: 0; padding: 5px; border-radius: 19px; background: linear-gradient(148deg, #2b2d34f5, #15171cf5);
   }
-  .member-brand, .sidebar-profile { display: none; }
-  .member-nav { grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 2px; }
+  .member-brand, .sidebar-profile, .account-sidebar { display: none; }
+  .member-nav { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; }
   .nav-link { flex-direction: column; justify-content: center; gap: 4px; padding: 3px 1px; min-height: 47px; font-size: clamp(9px, 2.45vw, 11px); border-radius: 11px; }
   .nav-link svg { width: 17px; height: 17px; }
   .top-bar { height: auto; min-height: 62px; padding: 0 3px 12px; }
@@ -940,16 +981,7 @@ main:focus { outline: none; }
 .chat-retry { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 7px 10px; margin-bottom: 7px; border: 1px solid #d1b4ca51; color: #f1ddeb; background: #342937; border-radius: 10px; font-size: 12px; }
 .chat-update-label { display: flex; align-items: center; gap: 6px; margin-bottom: 5px; color: #c7d4ec; font-size: 11px; }
 .conversation-search { display: block; padding: 0 5px 6px; }
-.conversation-search input, .reflection-card textarea { width: 100%; padding: 8px; border-radius: 8px; color: var(--text); background: #151a24; border: 1px solid #cbd8f345; }
-.trend-layout { display: grid; grid-template-columns: minmax(0, 1.48fr) minmax(0, 1fr); align-items: start; gap: var(--panel-gap); }
-.trend-chart { display: grid; height: 145px; gap: 4px; }
-.trend-point { min-width: 0; position: relative; display: flex; align-items: center; justify-content: end; flex-direction: column; padding-bottom: 18px; }
-.trend-point small { position: absolute; bottom: 0; color: #bac8df; font-size: 9px; }
-.trend-bar { width: min(100%, 16px); min-height: 2px; border-radius: 7px 7px 3px 3px; background: #7890b55c; }
-.trend-bar[data-recorded='true'] { background: linear-gradient(#edf2ff, #8aa2d8); }
-.trend-insight { display: flex; align-items: center; gap: 7px; }
-.trend-insight svg { flex-shrink: 0; }
-.reflection-card textarea { resize: vertical; }
+.conversation-search input { width: 100%; padding: 8px; border-radius: 8px; color: var(--text); background: #151a24; border: 1px solid #cbd8f345; }
 
 @media (max-width: 800px) {
   .bana-standalone { height: max(370px, calc(100dvh - 162px - env(safe-area-inset-bottom))); min-height: 0; padding: 0 0 12px; }
@@ -970,7 +1002,6 @@ main:focus { outline: none; }
   .conversation-demo { margin-top: 8px; }
   .agenda-filter button { padding-inline: 8px; }
   :root { --ambient-blur: 9px; --floating-blur: 11px; --overlay-blur: 13px; }
-  .trend-layout { grid-template-columns: minmax(0, 1fr); }
   .top-account { font-size: 10px; }
   .settings-form :is(input, textarea), .conversation-search input { font-size: 16px; }
 }

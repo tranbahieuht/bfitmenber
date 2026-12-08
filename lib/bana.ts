@@ -111,7 +111,7 @@ export function applyProposal(plan: DayPlan, draft: ScheduleProposal, protectedT
       (after.window && (after.start < after.window[0] || after.start + after.duration > after.window[1]))) return true;
     if (after.locked || after.completed || after.skipped || isProtected(after)) return true;
     if (!before) {
-      const shortBreak = after.id === `care-${after.start}` && after.duration <= 10 && !after.origin &&
+      const shortBreak = after.id === `care-${after.start}` && after.duration <= 15 && !after.origin &&
         (after.category === 'wellbeing' || after.category === 'recovery') && !after.content;
       return Boolean(existing || !shortBreak && (after.category || after.content));
     }

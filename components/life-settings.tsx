@@ -179,7 +179,7 @@ export function LifeCheckIn({ member, today }: { member: MemberState; today: str
   </LifePanel>;
 }
 
-export function LifeSettings({ member }: { member: MemberState }) {
+export function LifeSettings({ member, section }: { member: MemberState; section: 'ho-so' | 'bana' | 'chung' }) {
   const { busy, save, output } = useLifeAction();
   const [editing, setEditing] = useState<string>();
   const [deleteError, setDeleteError] = useState('');
@@ -187,8 +187,16 @@ export function LifeSettings({ member }: { member: MemberState }) {
   const editingMemory = member.life?.memories?.find(item => item.id === editing);
   const preferences = member.life?.noticePreferences ?? defaultNoticePreferences;
   return <>
-    <ProfileEditor member={member} />
-    <LifePanel title="Bộ nhớ của BANA">
+    {section === 'ho-so' && <ProfileEditor member={member} />}
+    {section === 'bana' && <LifePanel title="Bộ nhớ và quyền sử dụng dữ liệu">
+      <label>Phong cách giao tiếp<select aria-label="Phong cách giao tiếp"
+        value={member.life?.communicationStyle ?? 'supportive'} disabled={busy}
+        onChange={event => void save({ type: 'communication', style: event.target.value === 'concise' ? 'concise' : 'supportive' })}>
+        <option value="supportive">Trò chuyện tự nhiên</option><option value="concise">Ngắn gọn</option>
+      </select></label>
+      <label className={styles.toggle}><input type="checkbox" checked={Boolean(member.profile?.shareAiContext)} disabled={busy}
+        onChange={event => void save({ type: 'consent', enabled: event.target.checked })} />
+        Cho phép gửi tin nhắn và ngữ cảnh lịch tối thiểu tới dịch vụ AI đã cấu hình.</label>
       <label className={styles.toggle}><input type="checkbox" checked={Boolean(member.life?.learnFromActivity)} disabled={busy}
         onChange={event => void save({ type: 'learning', enabled: event.target.checked })} />Dùng lịch sử thực hiện để gợi ý giờ tập</label>
       <ul className={styles.items}>{member.life?.memories?.map(item => <li className={styles.item} key={item.id}>
@@ -221,8 +229,8 @@ export function LifeSettings({ member }: { member: MemberState }) {
           {editingMemory && <GlassButton onClick={() => setEditing(undefined)}>Hủy</GlassButton>}</div>
       </form>
       {output}
-    </LifePanel>
-    <LifePanel title="Thông báo và quyền riêng tư">
+    </LifePanel>}
+    {section === 'chung' && <><LifePanel title="Thông báo">
       <form className={styles.form} onSubmit={event => {
         event.preventDefault();
         const data = new FormData(event.currentTarget);
@@ -241,9 +249,6 @@ export function LifeSettings({ member }: { member: MemberState }) {
         </div>
         <GlassButton type="submit" disabled={busy}>Lưu tùy chọn nhắc</GlassButton>
       </form>
-      <label className={styles.toggle}><input type="checkbox" checked={Boolean(member.profile?.shareAiContext)} disabled={busy}
-        onChange={event => void save({ type: 'consent', enabled: event.target.checked })} />
-        Cho phép gửi tin nhắn và ngữ cảnh lịch tối thiểu tới dịch vụ AI đã cấu hình.</label>
       {output}
     </LifePanel>
     <LifePanel title="Xóa tài khoản">
@@ -266,6 +271,6 @@ export function LifeSettings({ member }: { member: MemberState }) {
         <GlassButton type="submit" disabled={deleting}>Xác nhận xóa tài khoản</GlassButton>
         {deleteError && <p role="alert">{deleteError}</p>}
       </form>
-    </LifePanel>
+    </LifePanel></>}
   </>;
 }

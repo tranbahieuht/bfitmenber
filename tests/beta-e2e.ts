@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { createServer as createMailServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { once } from 'node:events';
@@ -40,8 +41,23 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
   const assignedPort = await port();
   const site = `http://localhost:${assignedPort}`;
   const headers = { origin: site };
+  const mail: { to: string[]; text: string }[] = [];
+  const mailServer = createMailServer((request, response) => {
+    let body = '';
+    request.setEncoding('utf8');
+    request.on('data', chunk => { body += chunk; });
+    request.on('end', () => {
+      mail.push(JSON.parse(body));
+      response.writeHead(202).end();
+    });
+  }).listen(0, '127.0.0.1');
+  await once(mailServer, 'listening');
+  const mailAddress = mailServer.address();
+  assert(mailAddress && typeof mailAddress === 'object');
   const env = { ...process.env, BFIT_DATA_DIR: dir, BFIT_POSTGRES_URL: '', DATABASE_URL: postgresUrl, VERCEL: postgres ? '1' : '',
-    BFIT_APP_ORIGIN: site, BFIT_BANA_URL: '', BFIT_BANA_TOKEN: '', BFIT_OPENAI_API_KEY: '', BFIT_OPENAI_MODEL: '' };
+    BFIT_APP_ORIGIN: site, BFIT_BANA_URL: '', BFIT_BANA_TOKEN: '', BFIT_OPENAI_API_KEY: '', BFIT_OPENAI_MODEL: '',
+    BFIT_RESET_MAIL_KEY: 'fixture-key', BFIT_RESET_MAIL_FROM: 'BFit Test <bfit@example.test>',
+    BFIT_RESET_MAIL_TEST_URL: `http://127.0.0.1:${mailAddress.port}/send` };
   let startup = '';
   let child: ReturnType<typeof spawn> | undefined;
   let browser: Browser | undefined;
@@ -94,6 +110,8 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     browser = await chromium.launch({ executablePath: process.env.BFIT_TEST_BROWSER || undefined, headless: true });
     const first = await browser.newContext({ locale: 'vi-VN', viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
     const second = await browser.newContext();
+    first.setDefaultTimeout(12_000);
+    second.setDefaultTimeout(12_000);
     const errors: string[] = [];
     const register = async (http: APIRequestContext, name: string) => {
       const response = await http.post(site + '/api/session', { headers, data: {
@@ -111,6 +129,10 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     const page = await first.newPage();
     page.on('pageerror', error => errors.push(error.message));
     const email = `${randomUUID()}@example.test`;
+    assert.equal(await account(), null);
+    const blockedOrigin = await first.request.post(site + '/api/session', { headers: { origin: 'https://unrelated.example.test' },
+      data: { action: 'login', email, password } });
+    assert.equal(blockedOrigin.status(), 403);
     await page.goto(site + '/#suc-khoe');
     await page.getByRole('button', { name: 'Tạo tài khoản mới' }).click();
     await page.getByLabel('Tên hiển thị').fill('Thành viên kiểm thử');
@@ -120,7 +142,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     await page.waitForURL('**/#bat-dau');
     if (!postgres) {
       const migrated = new DatabaseSync(join(dir, 'members.sqlite'), { readOnly: true });
-      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 1);
+      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 2);
       assert.equal(migrated.prepare('SELECT revision FROM members WHERE id = ?').get(legacyId)?.revision, 4);
       migrated.close();
     }
@@ -160,7 +182,28 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     await page.getByRole('heading', { name: 'Hôm nay', exact: true }).waitFor();
     await page.goto(site + '/#tien-do');
     await page.getByRole('heading', { name: 'Hành trình', exact: true }).waitFor();
-    await page.getByRole('region', { name: 'Tiến độ hôm nay' }).waitFor();
+    await page.getByRole('region', { name: 'Nhịp sống của bạn' }).waitFor();
+    assert.equal(await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByText('Cài đặt').count(), 0);
+    const accountTrigger = page.locator('.account-sidebar button[aria-expanded]');
+    await accountTrigger.focus();
+    await page.keyboard.press('Enter');
+    await page.getByRole('navigation', { name: 'Tài khoản', exact: true }).getByText('Tùy chỉnh BANA').waitFor();
+    await page.keyboard.press('Escape');
+    assert.equal(await accountTrigger.getAttribute('aria-expanded'), 'false');
+    assert(await accountTrigger.evaluate(element => document.activeElement === element));
+    await accountTrigger.click();
+    await page.getByRole('heading', { name: 'Hành trình', exact: true }).click();
+    assert.equal(await accountTrigger.getAttribute('aria-expanded'), 'false');
+    await page.getByRole('button', { name: '30 ngày' }).click();
+    assert.equal(await page.getByRole('region', { name: 'Xu hướng thực hiện' }).getByRole('button').count(), 32);
+    await page.getByText('Hôm nay bạn cảm thấy thế nào?', { exact: true }).click();
+    await page.getByLabel('Năng lượng', { exact: true }).selectOption('4');
+    await page.getByLabel('Chương trình phù hợp', { exact: true }).selectOption('4');
+    await page.getByLabel('Ghi thêm nếu muốn').fill('Khung giờ hiện tại vừa sức.');
+    await page.getByRole('button', { name: 'Lưu ghi nhận' }).click();
+    await page.getByText('Đã lưu ghi nhận hôm nay.', { exact: true }).waitFor();
+    assert.equal((await account()).state.life.checkIns[today].energy, 4);
+    assert.equal((await account()).state.reflections[today], 'Khung giờ hiện tại vừa sức.');
 
     const next = shiftDay(mondayOf(today), 7);
     const postCompletion = await account();
@@ -267,7 +310,33 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     await page.getByText('Lịch chưa khả thi', { exact: true }).waitFor();
     await page.getByText(/Việc cá nhân · Cần nhập thời lượng/).waitFor();
 
-    await page.goto(site + '/#cai-dat');
+    const reviewDay = shiftDay(next, 1);
+    await page.goto(`${site}/#bana?ngay=${reviewDay}`);
+    await send(`Ngày ${reviewDay} tôi học từ 7h15 đến 8h, làm việc 30 phút.`);
+    await page.getByRole('button', { name: 'Xem lịch đề xuất', exact: true }).click();
+    await page.getByRole('button', { name: 'Áp dụng lịch', exact: true }).click();
+    await page.getByText('Đã áp dụng vào lịch trình', { exact: true }).waitFor();
+    const inline = await account();
+    const inlineSchedule = Object.values(inline.state.life.taskSchedules)[0];
+    assert(inline.state.history.some((entry: { proposal: { id: string; day: string } }) =>
+      entry.proposal.id === inlineSchedule && entry.proposal.day === reviewDay));
+    await page.reload();
+    await page.getByText('Đã áp dụng vào lịch trình', { exact: true }).waitFor();
+
+    const meetingDay = shiftDay(next, 2);
+    await page.goto(`${site}/#bana?ngay=${meetingDay}`);
+    await send('Tôi có cuộc họp đột xuất từ 17h đến 20h.');
+    const [meetingSave] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith('/api/member') && response.request().method() === 'PATCH'),
+      page.getByRole('button', { name: 'Áp dụng', exact: true }).click(),
+    ]);
+    assert.equal((await meetingSave.json()).decision, 'applied');
+    await page.getByText('Đã áp dụng vào lịch trình', { exact: true }).waitFor();
+    await page.goto(`${site}/#lich-trinh?ngay=${meetingDay}`);
+    assert.match(await page.locator('[data-activity="meal-dinner"]').innerText(), /20:00/);
+    assert.match(await page.locator('[data-activity="night-rest"]').innerText(), /22:15/);
+
+    await page.goto(site + '/#cai-dat?muc=ho-so');
     await page.getByText('Hồ sơ lối sống', { exact: true }).click();
     await page.getByLabel('Cân nặng (kg)').fill('68');
     await page.getByRole('group', { name: 'Dị ứng thực phẩm' }).getByLabel('Cá', { exact: true }).check();
@@ -279,7 +348,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     for (const [screen, heading] of Object.entries(screens)) {
       await page.goto(`${site}/#${screen}`);
       await page.getByRole('heading', { name: heading, exact: true, level: 1 }).waitFor();
-      for (const width of [320, 390, 768, 1024, 1440]) {
+      for (const width of [320, 375, 390, 768, 1024, 1280, 1440, 1920]) {
         await page.setViewportSize({ width, height: 900 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `${screen} overflow at ${width}`);
       }
@@ -304,17 +373,54 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     await mobile.reload();
     await mobile.getByRole('heading', { name: 'Hành trình', exact: true }).waitFor();
     assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+    await mobile.locator('.account-compact button[aria-expanded]').click();
+    await mobile.getByRole('navigation', { name: 'Tài khoản', exact: true }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
+    await mobile.getByRole('heading', { name: 'Cài đặt', exact: true }).waitFor();
     const rejected = await second.request.post(site + '/api/session', { headers, data: { action: 'delete-account', password: 'wrong' } });
     assert.equal(rejected.status(), 403);
     const deleted = await second.request.post(site + '/api/session', { headers, data: { action: 'delete-account', password } });
     assert.equal(deleted.status(), 200);
     assert.equal(await account(second.request), null);
     assert.equal((await account(otherDevice.request)).id, firstApproved.id);
+
+    const recovery = await browser.newContext();
+    recovery.setDefaultTimeout(12_000);
+    const resetPage = await recovery.newPage();
+    await resetPage.goto(site + '/#tai-khoan');
+    await resetPage.getByRole('button', { name: 'Quên mật khẩu?' }).click();
+    await resetPage.getByLabel('Email', { exact: true }).fill(email);
+    await resetPage.getByRole('button', { name: 'Gửi liên kết đặt lại' }).click();
+    await resetPage.getByText(/Nếu email có tài khoản/).waitFor();
+    for (let i = 0; i < 40 && !mail.length; i++) await delay(100);
+    assert.equal(mail.length, 1);
+    assert.deepEqual(mail[0].to, [email]);
+    const link = mail[0].text.match(/http:\/\/localhost[^\s]+/)?.[0];
+    assert(link && new URL(link).origin === site);
+    const absent = await recovery.request.post(site + '/api/session', { headers,
+      data: { action: 'forgot-password', email: 'does-not-exist@example.test' } });
+    assert.equal(absent.status(), 202);
+    await resetPage.goto(link);
+    const newPassword = 'Alternate-local-verified-password-2026';
+    await resetPage.getByLabel('Mật khẩu mới', { exact: true }).fill(newPassword);
+    await resetPage.getByLabel('Nhập lại mật khẩu mới').fill(newPassword);
+    await resetPage.getByRole('button', { name: 'Đổi mật khẩu' }).click();
+    await resetPage.getByText('Đã đổi mật khẩu. Bạn có thể đăng nhập lại.').waitFor();
+    assert.equal(await account(otherDevice.request), null);
+    const replay = await recovery.request.post(site + '/api/session', { headers,
+      data: { action: 'reset-password', token: new URLSearchParams(new URL(link).hash.split('?')[1]).get('ma'), password: newPassword } });
+    assert.equal(replay.status(), 400);
+    const oldLogin = await recovery.request.post(site + '/api/session', { headers, data: { action: 'login', email, password } });
+    assert.equal(oldLogin.status(), 401);
+    const newLogin = await recovery.request.post(site + '/api/session', { headers, data: { action: 'login', email, password: newPassword } });
+    assert.equal(newLogin.status(), 200, await newLogin.text());
+    assert.equal((await account(recovery.request)).id, firstApproved.id);
+    assert.equal(mail.length, 1);
   } finally {
     await browser?.close();
     await stopApp();
     await socket?.stop();
     await db?.close();
+    await new Promise<void>((resolve, reject) => mailServer.close(error => error ? reject(error) : resolve()));
     if (dirname(resolve(dir)) === base && basename(dir).startsWith('bfit-beta-e2e-')) await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });

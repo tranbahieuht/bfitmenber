@@ -14,6 +14,7 @@ import { runLifeAction } from '../lib/server/life-service';
 import { optimizeTasks, taskOccurs } from '../lib/timelife';
 import { dailyEnergyRange, energyEstimate, mealGuidance, movementWindow, nutritionReference, recoveryStatus } from '../lib/wellness';
 import { saveWorkBlock } from '../lib/work-block';
+import { journeyPoint, journeySummary } from '../lib/journey';
 
 const today = '2026-12-07';
 const at = Date.parse(`${today}T02:00:00Z`);
@@ -111,6 +112,129 @@ test('Vietnamese multi-task intake keeps fixed hours and asks for missing durati
   assert('state' in second);
   assert.equal(second.state, first.state);
   assert('issue' in runLifeAction(start, { type: 'task.import', draftId: draft.id }, clock, randomUUID()));
+});
+
+test('a complete Vietnamese day request becomes a reviewable schedule and overload preserves protected sleep', async () => {
+  const flexibleProfile = { ...profile, rhythm: 'variable' as const };
+  const base = { ...initialMember, profile: flexibleProfile };
+  const week = buildProgram(base, flexibleProfile, today);
+  const start = { ...base, weeks: { [today]: { ...week, start: today, createdAt: at } } };
+  const context = { member: start, day: today, today, minute: clock.minute };
+  const signal = new AbortController().signal;
+  const response = await replyToMember({ ...context, message: 'Ngày mai tôi học từ 7h đến 11h30, có 5 tiếng làm việc linh hoạt, học tiếng Anh 30 phút và muốn dành 2 tiếng cho người yêu. Hãy sắp xếp cả ngày cho tôi.' }, [], signal);
+  assert.equal(response.tasks?.length, 4);
+  assert.deepEqual(response.tasks?.map(item => item.duration), [270, 300, 30, 120]);
+  const day = shiftDay(today, 1);
+  const draftId = randomUUID();
+  const fromChat = { ...start, chats: { [today]: [{ id: randomUUID(), role: 'bana' as const, text: response.text,
+    taskDraft: { id: draftId, at, tasks: response.tasks! } }] } };
+  const imported = runLifeAction(fromChat, { type: 'task.import', draftId }, clock, randomUUID());
+  assert('state' in imported);
+  const preview = runLifeAction(imported.state, { type: 'tasks.preview', day }, clock, randomUUID());
+  assert('planKey' in preview && preview.planKey);
+  assert.equal(preview.plan?.status, 'feasible');
+  const accepted = runLifeAction(imported.state, { type: 'tasks.apply', day, expectedRevision: 0, expectedPlan: preview.planKey, draftId }, clock, randomUUID());
+  assert('state' in accepted);
+  const events = planFor(accepted.state, day).activities.filter(item => !item.skipped);
+  assert(events.some(item => item.title === 'Học tiếng Anh'));
+  assert(events.some(item => item.category === 'nutrition'));
+  assert.deepEqual(events.find(item => item.protection === 'sleep'), planFor(start, day).activities.find(item => item.protection === 'sleep'));
+  assert(events.every((item, i) => events.slice(i + 1).every(other => !overlaps(item, other))));
+  assert(accepted.state.life?.taskSchedules?.[draftId]);
+  const overload = await replyToMember({ ...context, message: 'Ngày mai tôi cần làm việc 14 tiếng, học 4 tiếng và tập gym 1 tiếng.' }, [], signal);
+  assert.match(overload.text, /vượt quá thời gian/);
+  assert.equal(overload.tasks, undefined);
+});
+
+test('recovery proposals and the next preferred training time require traceable member input', async () => {
+  const start = { ...member(), life: { profile: { relaxation: 'music' as const } } };
+  const context = { member: start, day: today, today, minute: 18 * 60 + 5 };
+  const signal = new AbortController().signal;
+  const rest = await replyToMember({ ...context, message: 'Tôi vừa làm việc liên tục 4 tiếng, khá mệt và có 20 phút rảnh.' }, [], signal);
+  assert(rest.proposal && rest.requireApproval);
+  assert.equal(rest.proposal.changes[0].after.title, 'Nghe một bài nhạc bạn thích');
+  const result = decideSchedule(start, rest.proposal, true, today, at);
+  assert.equal(result.decision, 'applied');
+  const preference = await replyToMember({ ...context, message: 'Từ giờ tôi thích tập vào buổi chiều hơn buổi sáng.' }, [], signal);
+  assert(preference.record);
+  const stored = runLifeAction(result.state, preference.record, clock, randomUUID());
+  assert('state' in stored);
+  assert.deepEqual(movementWindow(stored.state, shiftDay(today, 3)), [720, 1080]);
+});
+
+test('a confirmed 45-minute gym plan can be replaced by a 10-minute at-home session', async () => {
+  const gymProfile = { ...profile, movementStyle: 'gym-basic' as const };
+  const base: MemberState = { ...initialMember, profile: gymProfile,
+    life: { profile: { experience: 'experienced', equipment: 'gym', exerciseMinutes: 45 } } };
+  const week = buildProgram(base, gymProfile, today);
+  const start = { ...base, weeks: { [today]: { ...week, start: today, createdAt: at } } };
+  assert.equal(planFor(start, today).activities.find(item => item.category === 'movement')?.duration, 45);
+  const reply = await replyToMember({ member: start, today, day: today, minute: 540,
+    message: 'Hôm nay tôi không đến gym được và chỉ có 10 phút rảnh.' }, [], new AbortController().signal);
+  assert(reply.proposal);
+  const result = decideSchedule(start, reply.proposal, true, today, at);
+  assert.equal(result.decision, 'applied');
+  assert.equal(planFor(result.state, today).activities.find(item => item.category === 'movement')?.duration, 10);
+});
+
+test('the same work request produces different care plans for two member profiles', () => {
+  const eveningWork = task({ title: 'Viết báo cáo', start: 1215, duration: 60 });
+  const first = { ...member(), life: { profile: { cooking: 'prepare' as const, relaxation: 'music' as const },
+    tasks: [eveningWork] } };
+  const secondProfile = { ...profile, goalFocus: 'recover' as const, dinner: '20:00', sleepStart: '00:00', sleepEnd: '08:30' };
+  const secondBase: MemberState = { ...initialMember, profile: secondProfile, life: {
+    profile: { cooking: 'buy', relaxation: 'journal', movementLimits: 'Hạn chế vận động' }, tasks: [eveningWork],
+  } };
+  const week = buildProgram(secondBase, secondProfile, today);
+  const second = { ...secondBase, weeks: { [today]: { ...week, start: today, createdAt: at } } };
+  const schedule = (state: MemberState) => {
+    const preview = runLifeAction(state, { type: 'tasks.preview', day: today }, clock, randomUUID());
+    assert('planKey' in preview && preview.planKey);
+    const applied = runLifeAction(state, { type: 'tasks.apply', day: today, expectedRevision: 0, expectedPlan: preview.planKey }, clock, randomUUID());
+    assert('state' in applied);
+    return planFor(applied.state, today).activities;
+  };
+  const a = schedule(first);
+  const b = schedule(second);
+  assert.equal(a.find(item => item.title === eveningWork.title)?.start, 1215);
+  assert.equal(b.find(item => item.title === eveningWork.title)?.start, 1215);
+  assert.equal(a.find(item => item.id === 'meal-dinner')?.start, 1140);
+  assert.notEqual(b.find(item => item.id === 'meal-dinner')?.start, 1200);
+  assert(a.some(item => item.category === 'movement'));
+  assert(!b.some(item => item.category === 'movement'));
+  assert(a.some(item => item.title.includes('bài nhạc')));
+  assert(b.some(item => item.title.includes('Ghi vài dòng')));
+});
+
+test('an unexpected 17–20 meeting adjusts dinner and movement without changing sleep', async () => {
+  const start = member();
+  const before = planFor(start, today);
+  const reply = await replyToMember({ member: start, today, day: today, minute: 540,
+    message: 'Tôi có cuộc họp đột xuất từ 17h đến 20h.' }, [], new AbortController().signal);
+  assert(reply.proposal);
+  assert(reply.proposal.changes.some(({ after }) => after.kind === 'meeting' && after.start === 1020 && after.duration === 180));
+  const applied = decideSchedule(start, reply.proposal, true, today, at);
+  assert.equal(applied.decision, 'applied');
+  const after = planFor(applied.state, today);
+  assert.equal(after.activities.find(item => item.id === 'meal-dinner')?.start, 1200);
+  assert.deepEqual(after.activities.find(item => item.protection === 'sleep'), before.activities.find(item => item.protection === 'sleep'));
+  assert(after.activities.every((item, index) => after.activities.slice(index + 1).every(other => !overlaps(item, other))));
+  assert.deepEqual(planFor(reverseSchedule(applied.state, today, today).state, today), before);
+});
+
+test('Journey distinguishes no entries from recorded zero and excludes documented recovery holds', () => {
+  const start = member();
+  const base = planFor(start, today);
+  assert.equal(journeyPoint(start, today).percent, null);
+  const skipped = { ...start, days: { [today]: { ...base, observed: ['movement' as const],
+    activities: base.activities.map(item => item.category === 'movement' ? { ...item, skipped: true } : item) } } };
+  assert.equal(journeyPoint(skipped, today).percent, 0);
+  const held = runLifeAction(start, { type: 'check-in', day: today, values: { fatigue: 5, energy: 1 }, note: 'Cần phục hồi' }, clock, randomUUID());
+  assert('state' in held);
+  assert(held.state.life?.movementHolds?.[today]?.length);
+  assert.equal(held.state.reflections?.[today], 'Cần phục hồi');
+  assert.equal(journeySummary(held.state, today, 7).current.percent, null);
+  assert.equal(journeySummary(held.state, today, 30).points.length, 30);
 });
 
 test('the bounded planner fits travel, dependencies, splits and deadlines without overlaps', () => {

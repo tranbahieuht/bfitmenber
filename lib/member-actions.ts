@@ -9,7 +9,8 @@ export function allowsAutomaticChange(member: MemberState, draft: SchedulePropos
   if (mode === 'manual') return false;
   if (draft.minor) return true;
   return mode === 'adaptive' && draft.changes.every(({ before, after }) =>
-    before && before.window && !before.locked && before.category !== 'recovery' && before.duration === after.duration && before.content === after.content);
+    before && before.window && !before.locked && before.category !== 'recovery' && before.duration === after.duration && before.content === after.content &&
+      before.window[0] === after.window?.[0] && before.window[1] === after.window?.[1]);
 }
 
 export type ProposalDecision = 'applied' | 'dismissed' | 'stale' | 'duplicate';
