@@ -7,8 +7,8 @@ export const navigation = [
   { id: 'hom-nay', title: 'Hôm nay', icon: House },
   { id: 'bana', title: 'BANA', icon: Sparkles },
   { id: 'lich-trinh', title: 'Lịch trình', icon: CalendarDays },
-  { id: 'suc-khoe', title: 'Sức khỏe', icon: Activity },
-  { id: 'tien-do', title: 'Tiến độ', icon: ChartNoAxesColumnIncreasing },
+  { id: 'suc-khoe', title: 'Chương trình', icon: Activity },
+  { id: 'tien-do', title: 'Hành trình', icon: ChartNoAxesColumnIncreasing },
   { id: 'cai-dat', title: 'Cài đặt', icon: Settings2 },
 ] as const;
 

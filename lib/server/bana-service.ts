@@ -1,60 +1,114 @@
 import { z } from 'zod';
-import { demoBana, type BanaClient } from '../bana';
-import { clock, isPending, isWorkActivity, ordered } from '../plan';
+import { executeProgramIntent, localIntent, programTools, requestedDay, type ProgramContext, type ProgramIntent } from '../bana-program';
+import { plain, requestedTiming, type BanaResponse, type ChatEntry } from '../bana';
+import { explicitSleep, requestsOverride, safetyResponse } from '../bana-safety';
+import { lifeTimeZone, type LifeTaskInput } from '../life-data';
+import { planFor } from '../member-data';
+import { isProtected, shiftDay, validDay } from '../plan';
+import { configuredIntentProvider } from './bana-provider';
+import { lifeTaskSchema, type LifeAction } from './life-schema';
+import { intakeTasks } from '../task-intake';
 
+const day = z.string().refine(validDay);
 const time = z.number().int().min(0).max(1439);
 const duration = z.number().int().min(1).max(720);
-const title = z.string().trim().max(80).regex(/^[^"“”\r\n]+$/);
-const intentSchema = z.discriminatedUnion('tool', [
-  z.object({ tool: z.literal('getDailySchedule') }),
-  z.object({ tool: z.literal('getWorkSchedule') }),
-  z.object({ tool: z.literal('proposeWork'), start: time, duration, kind: z.enum(['work', 'focus', 'meeting']), flexible: z.boolean().optional(), title: title.optional() }),
-  z.object({ tool: z.literal('moveWork'), from: time, to: time, title }),
-  z.object({ tool: z.literal('proposeWorkout'), start: time.optional(), duration: duration.optional() }),
-  z.object({ tool: z.literal('proposeMeal'), meal: z.enum(['lunch', 'dinner']), start: time }),
-  z.object({ tool: z.literal('getRestPlan') }),
+const title = z.string().trim().min(1).max(80).regex(/^[^\r\n]+$/);
+const target = { activityId: z.string().max(80).optional(), title: title.optional(),
+  category: z.enum(['movement', 'nutrition']).optional(), from: time.optional() };
+
+const intentSchema: z.ZodType<ProgramIntent> = z.discriminatedUnion('tool', [
+  z.strictObject({ tool: z.literal('schedule'), day, topic: z.enum(['day', 'week', 'rest']) }),
+  z.strictObject({ tool: z.literal('meeting'), day, start: time.optional(), duration: duration.optional(),
+    title: title.optional(), movementMinutes: z.number().int().min(3).max(15).optional() }),
+  z.strictObject({ tool: z.literal('work'), day, start: time.optional(), duration: duration.optional(),
+    title: title.optional(), kind: z.enum(['work', 'focus']).optional() }),
+  z.strictObject({ tool: z.literal('read'), day, topic: z.enum(['free', 'meal', 'energy', 'recovery', 'progress', 'profile', 'memory']) }),
+  z.strictObject({ tool: z.literal('move'), day, start: time.optional(), ...target }),
+  z.strictObject({ tool: z.literal('shorten'), day, duration: duration.optional(), ...target }),
+  z.strictObject({ tool: z.literal('clarify'), day }),
 ]);
 
-function asRequest(intent: z.infer<typeof intentSchema>) {
-  switch (intent.tool) {
-    case 'getDailySchedule': return 'Lịch tiếp theo của mình là gì?';
-    case 'getWorkSchedule': return 'Lịch làm việc của mình';
-    case 'getRestPlan': return 'Thời gian phục hồi';
-    case 'proposeWork': {
-      const label = { work: 'công việc', focus: 'phiên tập trung', meeting: 'cuộc họp' }[intent.kind];
-      return `Xếp ${label} ${intent.title ? `“${intent.title}”` : ''} lúc ${clock(intent.start)} trong ${intent.duration} phút ${intent.flexible ? 'linh hoạt' : ''}`;
-    }
-    case 'moveWork': return `Dời công việc “${intent.title}” từ ${clock(intent.from)} sang ${clock(intent.to)}`;
-    case 'proposeWorkout': return `Dời buổi tập ${intent.start === undefined ? '' : `lúc ${clock(intent.start)}`} ${intent.duration === undefined ? '' : `còn ${intent.duration} phút`}`;
-    case 'proposeMeal': return `Dời bữa ${intent.meal === 'lunch' ? 'trưa' : 'tối'} lúc ${clock(intent.start)}`;
-  }
+function adapterContext(context: ProgramContext, history: ChatEntry[]) {
+  const { member, today, message } = context;
+  const day = requestedDay(message, context.day, today);
+  const profile = member.profile;
+  return {
+    message: redactIdentifiers(message), day, today, minute: context.minute, timezone: lifeTimeZone(member.life), tools: programTools,
+    history: history.slice(-6).map(entry => ({ role: entry.role, text: redactIdentifiers(entry.text.slice(0, 300)) })),
+    program: { focus: profile?.goalFocus, rhythm: profile?.rhythm, movement: profile?.movementStyle,
+      hasConstraints: Boolean(profile?.limits.trim() || member.life?.profile?.movementLimits?.trim()), protectedTime: member.protectedTime },
+    days: Array.from({ length: 7 }, (_, index) => {
+      const date = shiftDay(day, index);
+      return { day: date, checkIn: member.checkIns?.[date],
+        activities: planFor(member, date, today).activities.filter(item => !item.skipped).slice(0, index ? 10 : 24).map(item => ({
+          id: item.id, start: item.start, duration: item.duration, content: item.content, category: item.category, kind: item.kind,
+          flexible: Boolean(item.window && !item.locked && !isProtected(item)), completed: item.completed, skipped: item.skipped,
+        })),
+      };
+    }),
+  };
 }
 
-export const serverBana: BanaClient = {
-  async reply(request, signal) {
-    const endpoint = process.env.BFIT_BANA_URL;
-    if (!endpoint) return demoBana.reply(request, signal);
-    const url = new URL(endpoint);
-    if (url.protocol !== 'https:' || url.username || url.password) throw new Error('Invalid BANA endpoint');
-    const timeout = AbortSignal.timeout(12_000);
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (process.env.BFIT_BANA_TOKEN) headers.Authorization = `Bearer ${process.env.BFIT_BANA_TOKEN}`;
-    const response = await fetch(url, {
-      method: 'POST', headers, cache: 'no-store', redirect: 'error', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-      body: JSON.stringify({
-        message: request.message, day: request.day,
-        tools: intentSchema.options.map(option => option.shape.tool.value),
-        slots: ordered(request.plan.activities).filter(isPending).map(activity => ({
-          start: activity.start, duration: activity.duration,
-          category: activity.category ?? (isWorkActivity(activity) ? 'work' : 'personal'),
-          flexible: Boolean(activity.window && !activity.locked),
-        })),
-      }),
-    });
-    if (!response.ok) throw new Error('BANA adapter request failed');
-    const raw = await response.text();
-    if (raw.length > 6000) throw new Error('BANA adapter response is too large');
-    const intent = intentSchema.parse(JSON.parse(raw));
-    return demoBana.reply({ ...request, message: asRequest(intent) }, signal);
-  },
-};
+function redactIdentifiers(text: string) {
+  return text.replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, '[email]').replace(/(?:\+?\d[ .-]?){9,15}/g, '[số liên hệ]');
+}
+
+async function understand(context: ProgramContext, history: ChatEntry[], signal: AbortSignal): Promise<ProgramIntent> {
+  const local = localIntent(context);
+  if (local.tool !== 'clarify' || !context.member.profile?.shareAiContext) return local;
+  const provider = configuredIntentProvider();
+  if (!provider) return local;
+  const payload = adapterContext(context, history);
+  const intent = intentSchema.parse(await provider.understand(payload, AbortSignal.any([signal, AbortSignal.timeout(9000)])));
+  // External interpretations may offer previews only for the requested civil date.
+  if (intent.day !== payload.day) return local;
+  if (intent.tool === 'meeting' || intent.tool === 'work') {
+    const input = [context.previousMessage, context.message].filter(Boolean).join(' ').replace(/\b\d{4}-\d{2}-\d{2}\b/g, '');
+    const timing = requestedTiming(plain(input));
+    if (timing.invalid) return local;
+    const duration = timing.start !== undefined && timing.end !== undefined && timing.end > timing.start
+      ? timing.end - timing.start : timing.duration;
+    return { ...intent, start: timing.start, duration };
+  }
+  return intent;
+}
+
+type ExplicitRecord = Extract<LifeAction, { type: 'check-in' | 'memory.save' }>;
+
+export async function replyToMember(context: ProgramContext, history: ChatEntry[], signal: AbortSignal):
+  Promise<BanaResponse & { record?: ExplicitRecord; tasks?: LifeTaskInput[]; fallback?: boolean; requireApproval?: boolean }> {
+  signal.throwIfAborted();
+  const safety = safetyResponse(context.message);
+  if (safety) return { text: safety };
+  if (requestsOverride(context.message)) return { text: 'Bạn có thể yêu cầu BANA xem lịch hoặc đề xuất thay đổi trong tài khoản của mình.' };
+  const sleep = explicitSleep(context.message);
+  if (sleep) return { text: sleep.sleepMinutes! < 360
+    ? 'Mình đã ghi nhận thời lượng ngủ bạn chia sẻ. Hôm nay ưu tiên nghỉ và xem lại các buổi tập chưa bắt đầu.'
+    : 'Mình đã ghi nhận thời lượng ngủ bạn chia sẻ.',
+    record: { type: 'check-in', day: context.today, values: sleep } };
+  if (/^(?:hay nho|ghi nho)\b.*\b(?:khong thich|tranh|khong muon)\b.*\b(?:tap|van dong)\b.*\bsang\b/.test(plain(context.message))) {
+    return { text: 'Mình đã ghi nhớ ưu tiên tránh tập buổi sáng. Bạn có thể sửa hoặc xóa trong Cài đặt.',
+      record: { type: 'memory.save', kind: 'movement', value: 'tránh buổi sáng', scope: 'planning', active: true } };
+  }
+  if (/\b(?:hai|ba|bon|nam|[2-9])\s+deadline\b/.test(plain(context.message))) {
+    return { text: 'Bạn cho mình tên và thời lượng dự kiến của từng việc nhé. Mình sẽ kiểm tra khoảng trống trước hạn.' };
+  }
+  const tasks = intakeTasks(context);
+  if (tasks.length && tasks.every(task => lifeTaskSchema.safeParse(task).success)) {
+    return { text: 'Mình đã tách các việc bạn nhắc đến. Bạn có thể lưu vào TimeLife và bổ sung giờ hoặc thời lượng còn thiếu trước khi xếp lịch.', tasks };
+  }
+  let intent: ProgramIntent;
+  let fallback = false;
+  try {
+    intent = await understand(context, history, signal);
+  } catch {
+    signal.throwIfAborted();
+    intent = localIntent(context);
+    fallback = true;
+  }
+  signal.throwIfAborted();
+  const reply = executeProgramIntent(context, intent);
+  return fallback && intent.tool === 'clarify'
+    ? { ...reply, text: 'BANA chưa phân tích được câu này. Bạn có thể thử lại hoặc nhập giờ trực tiếp trong Lịch trình.', fallback }
+    : { ...reply, fallback, requireApproval: localIntent(context).tool === 'clarify' };
+}

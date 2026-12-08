@@ -38,25 +38,23 @@ function Percent({ value }: { value: number }) {
   return <><motion.span aria-hidden="true">{formatted}</motion.span><span className="sr-only">{value}%</span></>;
 }
 
-export function PlanProgress({ plan, full = false, isToday = true }: { plan: DayPlan; full?: boolean; isToday?: boolean }) {
-  const groups = progress(plan);
-  const overall = Math.round(groups.reduce((sum, group) => sum + group.percent, 0) / groups.length);
+export function PlanProgress({ plan, baseline, full = false, isToday = true }: { plan: DayPlan; baseline?: DayPlan; full?: boolean; isToday?: boolean }) {
+  const groups = progress(plan, baseline);
   return (
     <GlassSurface className={`progress-panel ${full ? 'progress-full' : 'progress-compact'}`} aria-label={isToday ? 'Tiến độ hôm nay' : 'Tiến độ ngày mai'}>
       {full && <div className="progress-overview">
         <h2>{isToday ? 'Hôm nay' : 'Ngày mai'}</h2>
-        <strong className="overall-value"><Percent value={overall} /></strong>
-        <p>Trung bình 3 nhóm</p>
+        <p>Theo kế hoạch đã duyệt</p>
       </div>}
       <div className="progress-groups">
-        {groups.map(({ id, name, done, percent, total }) => {
+        {groups.map(({ id, name, done, percent, total, adjusted }) => {
           const Icon = categoryIcons[id];
           const content = <>
-              <ProgressRing value={percent}><Icon size={22} strokeWidth={1.6} /></ProgressRing>
+              <ProgressRing value={percent ?? 0}><Icon size={22} strokeWidth={1.6} /></ProgressRing>
               <div className="progress-copy">
                 <span className="progress-name">{name}</span>
-                <strong><Percent value={percent} /></strong>
-                {full && <p>{done} / {total} hoạt động</p>}
+                <strong>{percent === null ? <><span aria-hidden="true">—</span><span className="sr-only">Chưa có tỷ lệ</span></> : <Percent value={percent} />}</strong>
+                {full && <p>{!total ? 'Không có kế hoạch' : percent === null ? 'Chưa có ghi nhận' : `${done} / ${total} đã hoàn thành`}{adjusted ? ` · ${adjusted} mục điều chỉnh` : ''}</p>}
               </div>
             </>;
           return full ? <div className="progress-group" key={id}>{content}</div>

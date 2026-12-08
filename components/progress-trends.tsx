@@ -3,14 +3,16 @@ import { useState, type FormEvent } from 'react';
 import { formatDay, progress, shiftDay, type DayPlan } from '../lib/plan';
 import { GlassButton, GlassSurface } from './glass';
 
-export function ProgressTrends({ today, planOn, note, onNote }: {
-  today: string; planOn: (day: string) => DayPlan; note?: string; onNote: (note: string) => Promise<boolean>;
+export function ProgressTrends({ today, planOn, baselineOn, note, onNote }: {
+  today: string; planOn: (day: string) => DayPlan; baselineOn: (day: string) => DayPlan | undefined; note?: string; onNote: (note: string) => Promise<boolean>;
 }) {
   const [range, setRange] = useState(7);
   const [saving, setSaving] = useState(false);
   const points = Array.from({ length: range }, (_, index) => {
     const day = shiftDay(today, index - range + 1);
-    const groups = progress(planOn(day));
+    const plan = planOn(day);
+    const groups = progress(plan, baselineOn(day)).filter(group =>
+      group.percent !== null && (group.done > 0 || plan.observed?.includes(group.id)));
     const done = groups.reduce((sum, group) => sum + group.done, 0);
     const total = groups.reduce((sum, group) => sum + group.total, 0);
     return { day, done, total, rate: total ? Math.round(done * 100 / total) : 0 };
@@ -36,13 +38,13 @@ export function ProgressTrends({ today, planOn, note, onNote }: {
         </div>
         {tracked.length ? <div className="trend-chart" style={{ gridTemplateColumns: `repeat(${range}, minmax(0, 1fr))` }}>
           {points.map(({ day, rate, done, total }, index) => <a className="trend-point" href={`#lich-trinh?ngay=${day}`} key={day}
-            aria-label={`${formatDay(day, true)}, ${total ? `${done} trên ${total} hoạt động` : 'chưa có kế hoạch'}`}
+            aria-label={`${formatDay(day, true)}, ${total ? `${done} trên ${total} hoạt động` : 'chưa có ghi nhận'}`}
             title={`${formatDay(day)} · ${total ? `${done}/${total}` : 'trống'}`}>
             <span className="trend-bar" data-recorded={Boolean(total)} style={{ height: total ? `${Math.max(4, rate)}%` : '2px' }} />
             {(range === 7 || index % 6 === 0 || index === range - 1) && <small>{Number(day.slice(8))}</small>}
           </a>)}
         </div> : <p className="trend-empty">Xu hướng sẽ xuất hiện khi bạn có kế hoạch hoặc đánh dấu hoạt động hoàn thành.</p>}
-        {tracked.length > 0 && <p className="trend-insight"><Sparkles size={15} aria-hidden="true" />{completed} hoạt động được đánh dấu hoàn thành trong {tracked.length} ngày có kế hoạch.</p>}
+        {tracked.length > 0 && <p className="trend-insight"><Sparkles size={15} aria-hidden="true" />{completed} hoạt động được đánh dấu hoàn thành trong {tracked.length} ngày có ghi nhận.</p>}
       </GlassSurface>
       <GlassSurface className="detail-card reflection-card" aria-labelledby="reflection-title">
         <h2 id="reflection-title">Ghi nhận của bạn</h2>

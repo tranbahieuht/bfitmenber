@@ -30,6 +30,24 @@ function db() {
       identifier TEXT PRIMARY KEY, count INTEGER NOT NULL, until INTEGER NOT NULL
     ) STRICT;
   `);
+  const version = Number(connection.prepare('PRAGMA user_version').get()?.user_version ?? 0);
+  if (version === 0) {
+    connection.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS member_action_receipts (
+        member_id TEXT NOT NULL REFERENCES members(id) ON DELETE CASCADE,
+        request_id TEXT NOT NULL,
+        fingerprint TEXT NOT NULL,
+        action TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        PRIMARY KEY (member_id, request_id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS receipts_at ON member_action_receipts(at);
+      CREATE INDEX IF NOT EXISTS sessions_member ON sessions(member_id);
+      PRAGMA user_version = 1;
+      COMMIT;
+    `);
+  }
   sqlite = connection;
   return connection;
 }
@@ -95,12 +113,60 @@ export function findAccount(token?: string): MemberAccount | undefined {
     SELECT m.id, m.email, m.state, m.revision FROM members m
     JOIN sessions s ON s.member_id = m.id WHERE s.digest = ? AND s.expires > ?
   `).get(digest(token), Date.now()) as { id: string; email: string; state: string; revision: number } | undefined;
-  return row ? { ...row, state: JSON.parse(row.state), banaMode: process.env.BFIT_BANA_URL ? 'adapter' : 'rules' } : undefined;
+  const configured = process.env.BFIT_BANA_URL || process.env.BFIT_OPENAI_API_KEY && process.env.BFIT_OPENAI_MODEL;
+  return row ? { ...row, state: JSON.parse(row.state), banaMode: configured ? 'adapter' : 'rules' } : undefined;
 }
 
-export function saveState(account: MemberAccount, expected: number, state: MemberState) {
-  return Boolean(db().prepare('UPDATE members SET state = ?, revision = revision + 1 WHERE id = ? AND revision = ?')
-    .run(JSON.stringify(state), account.id, expected).changes);
+export interface ActionReceipt {
+  action: string;
+  requestId: string;
+  fingerprint: string;
+}
+
+export function actionFingerprint(input: unknown) {
+  return digest(JSON.stringify(input));
+}
+
+export function receiptFor(member: string, request: string) {
+  return db().prepare('SELECT fingerprint FROM member_action_receipts WHERE member_id = ? AND request_id = ?')
+    .get(member, request) as { fingerprint: string } | undefined;
+}
+
+export function saveState(account: MemberAccount, expected: number, state: MemberState, receipt?: ActionReceipt) {
+  const connection = db();
+  const payload = JSON.stringify(state);
+  const update = () => Boolean(connection.prepare('UPDATE members SET state = ?, revision = revision + 1 WHERE id = ? AND revision = ?')
+    .run(payload, account.id, expected).changes);
+  if (!receipt) return update();
+  connection.exec('BEGIN IMMEDIATE');
+  try {
+    const applied = update();
+    if (applied) {
+      connection.prepare('INSERT INTO member_action_receipts (member_id, request_id, fingerprint, action, at) VALUES (?, ?, ?, ?, ?)')
+        .run(account.id, receipt.requestId, receipt.fingerprint, receipt.action, Date.now());
+    }
+    connection.exec('COMMIT');
+    return applied;
+  } catch (error) {
+    connection.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+export function allowAccountAction(member: string, scope: 'chat' | 'life', limit: number) {
+  const connection = db();
+  const now = Date.now();
+  connection.prepare('DELETE FROM auth_attempts WHERE until <= ?').run(now);
+  return Boolean(connection.prepare(`
+    INSERT INTO auth_attempts (identifier, count, until) VALUES (?, 1, ?)
+    ON CONFLICT(identifier) DO UPDATE SET count = count + 1 WHERE count < ?
+  `).run(`${scope}:${member}`, now + 60_000, limit).changes);
+}
+
+export function removeAccount(account: MemberAccount, token: string) {
+  return Boolean(db().prepare(`DELETE FROM members WHERE id = ? AND EXISTS
+    (SELECT 1 FROM sessions WHERE member_id = ? AND digest = ? AND expires > ?)`)
+    .run(account.id, account.id, digest(token), Date.now()).changes);
 }
 
 export function authorizedOrigin(request: NextRequest) {

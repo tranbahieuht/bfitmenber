@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { allowAuthAttempt, authorizedOrigin, cookieName, createMember, endSession, sessionSeconds, startSession, verifyMember } from '../../../lib/server/accounts';
+import { allowAuthAttempt, authorizedOrigin, cookieName, createMember, endSession, findAccount, removeAccount, sessionSeconds, startSession, verifyMember } from '../../../lib/server/accounts';
 import { readJson } from '../../../lib/server/http';
 
 export const runtime = 'nodejs';
@@ -9,6 +9,7 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('login'), ...login }),
   z.object({ action: z.literal('register'), ...login, password: z.string().min(12).max(128), name: z.string().trim().min(1).max(40) }),
   z.object({ action: z.literal('logout') }),
+  z.object({ action: z.literal('delete-account'), password: login.password }),
 ]);
 
 export async function POST(request: NextRequest) {
@@ -23,6 +24,17 @@ export async function POST(request: NextRequest) {
   const previous = request.cookies.get(cookieName)?.value;
   if (input.action === 'logout') {
     endSession(previous);
+    response.cookies.set(cookieName, '', { ...cookie, maxAge: 0 });
+    return response;
+  }
+  if (input.action === 'delete-account') {
+    const account = findAccount(previous);
+    if (!account || !previous) return NextResponse.json({ error: 'Hãy đăng nhập lại để xác nhận.' }, { status: 401 });
+    if (!allowAuthAttempt(account.email)) return NextResponse.json({ error: 'Hãy đợi ít phút trước khi thử lại.' }, { status: 429 });
+    if (await verifyMember(account.email, input.password) !== account.id) {
+      return NextResponse.json({ error: 'Mật khẩu chưa đúng.' }, { status: 403 });
+    }
+    if (!removeAccount(account, previous)) return NextResponse.json({ error: 'Phiên đăng nhập đã đổi. Hãy thử lại.' }, { status: 409 });
     response.cookies.set(cookieName, '', { ...cookie, maxAge: 0 });
     return response;
   }

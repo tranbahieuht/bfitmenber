@@ -1,11 +1,20 @@
+import { defaultTimeZone } from './life-data';
+
 export const categories = [
-  { id: 'movement', name: 'Vận động', description: 'Khởi động, đi bộ và các buổi tập theo kế hoạch.' },
   { id: 'nutrition', name: 'Dinh dưỡng', description: 'Các bữa ăn và nhịp bổ sung nước trong ngày.' },
+  { id: 'movement', name: 'Vận động', description: 'Khởi động, đi bộ và các buổi tập theo kế hoạch.' },
+  { id: 'wellbeing', name: 'Tinh thần', description: 'Thư giãn, tập trung và cân bằng cảm xúc.' },
   { id: 'recovery', name: 'Phục hồi', description: 'Khoảng nghỉ, thư giãn và thời gian dành cho giấc ngủ.' },
 ] as const;
 
 export type Category = typeof categories[number]['id'];
 export type ActivityIcon = 'sunrise' | 'laptop' | 'lunch' | 'movement' | 'dinner' | 'moon' | 'meeting' | 'event' | 'work';
+export const contentIds = ['walk', 'mobility', 'strength-basic', 'bodyweight', 'dumbbells', 'gym-basic', 'cardio-easy',
+  'stretch', 'active-recovery', 'movement-short', 'meal', 'rest', 'wind-down'] as const;
+export type ContentId = typeof contentIds[number];
+export const movementStyles = ['walk', 'mobility', 'strength-basic', 'bodyweight', 'dumbbells', 'gym-basic', 'cardio-easy',
+  'stretch', 'active-recovery', 'rest'] as const;
+export type MovementStyle = typeof movementStyles[number];
 
 export const activityKinds = {
   personal: { label: 'Cá nhân', icon: 'event' },
@@ -38,6 +47,8 @@ export interface Activity {
   kind?: ActivityKind;
   window?: readonly [number, number];
   origin?: 'member';
+  content?: ContentId;
+  protection?: 'fixed' | 'sleep';
 }
 
 export function activityKind(activity: Activity): ActivityKind {
@@ -56,7 +67,19 @@ export function canManageActivity(activity: Activity) {
 }
 
 export function canEditActivity(activity: Activity) {
-  return !activity.locked && (canManageActivity(activity) || Boolean(activity.window));
+  return !isProtected(activity) && !activity.locked && (canManageActivity(activity) || Boolean(activity.window));
+}
+
+export function isSleep(activity: Activity) {
+  return activity.protection === 'sleep' || activity.content === 'rest' || activity.icon === 'moon' && activity.id === 'sleep';
+}
+
+export function isProtected(activity: Activity) {
+  return Boolean(activity.protection) || isSleep(activity);
+}
+
+export function overlaps(first: Pick<Activity, 'start' | 'duration'>, second: Pick<Activity, 'start' | 'duration'>) {
+  return first.start < second.start + second.duration && second.start < first.start + first.duration;
 }
 
 export function isPending(activity: Activity) {
@@ -79,9 +102,9 @@ export function protectedSlots(time?: readonly [number, number]): Activity[] {
   }));
 }
 
-export function workFlexWindow(activity: Activity | undefined, start: number, end: number) {
+export function workFlexWindow(activity: Activity | undefined, start: number, end: number, fallback: readonly [number, number] = workWindow) {
   const window = activity?.window;
-  return window && start >= window[0] && end <= window[1] ? window : workWindow;
+  return window && start >= window[0] && end <= window[1] ? window : fallback;
 }
 
 export function formatDuration(minutes: number) {
@@ -101,6 +124,7 @@ export interface Habit {
 export interface DayPlan {
   activities: Activity[];
   habits: Habit[];
+  observed?: Category[];
 }
 
 const activitySeed: Activity[] = [
@@ -115,10 +139,25 @@ const activitySeed: Activity[] = [
 const habitSeed: Record<Category, readonly string[]> = {
   movement: ['Giãn cơ', 'Đi bộ ngắn', 'Vận động khớp'],
   nutrition: ['Uống nước khi thức dậy', 'Bữa sáng', 'Bổ sung nước sau bữa sáng', 'Bữa phụ sáng', 'Uống nước giữa buổi', 'Chuẩn bị bữa trưa'],
+  wellbeing: ['Khoảng lặng để thở chậm'],
   recovery: ['Kiểm tra cảm nhận cơ thể', 'Thở chậm', 'Tiếp xúc ánh sáng buổi sáng', 'Thả lỏng cổ vai', 'Nghỉ mắt', 'Khoảng lặng buổi sáng', 'Tạm rời màn hình', 'Lên kế hoạch nghỉ ngơi', 'Thư giãn cuối ngày', 'Chuẩn bị đi ngủ'],
 };
 
-export function demoPlan(started: boolean): DayPlan {
+export function demoPlan(started: boolean, weekday?: number): DayPlan {
+  if (weekday !== undefined) {
+    const movement = [1, 4, 6].includes(weekday);
+    return {
+      activities: activitySeed.filter(item => item.id === 'lunch' || item.id === 'sleep' || movement && item.id === 'strength').map(item => ({
+        ...item, completed: false,
+        ...(item.id === 'strength' && { title: weekday === 4 ? 'Vận động khớp nhẹ' : 'Đi bộ theo nhịp dễ chịu',
+          content: weekday === 4 ? 'mobility' as const : 'walk' as const, duration: weekday === 4 ? 10 : 20 }),
+      })),
+      habits: [
+        { id: 'nutrition-0', title: 'Bổ sung nước đều trong ngày', category: 'nutrition', completed: false },
+        { id: 'wellbeing-0', title: habitSeed.wellbeing[0], category: 'wellbeing', completed: false },
+      ],
+    };
+  }
   return {
     activities: activitySeed.map(activity => ({ ...activity, completed: started && activity.completed })),
     habits: categories.flatMap(({ id: category }) => habitSeed[category].map((title, index) => ({
@@ -136,27 +175,36 @@ export function clock(minutes: number) {
   return `${String(Math.floor(normalized / 60)).padStart(2, '0')}:${String(normalized % 60).padStart(2, '0')}`;
 }
 
-export function progress(plan: DayPlan) {
-  const tasks = [...plan.activities, ...plan.habits];
+export function progress(plan: DayPlan, baseline?: DayPlan) {
+  const reference = baseline ?? plan;
+  const tasks = new Map([...plan.activities, ...plan.habits].map(task => [task.id, task]));
   return categories.map(category => {
-    const planned = tasks.filter(task => task.category === category.id);
-    const done = planned.filter(task => task.completed).length;
-    return { ...category, done, total: planned.length, percent: planned.length ? Math.round(done * 100 / planned.length) : 0 };
+    const planned = [...reference.activities, ...reference.habits].filter(task => task.category === category.id);
+    const current = planned.map(task => tasks.get(task.id));
+    const done = current.filter(task => task?.completed).length;
+    const adjusted = current.filter(task => !task || ('skipped' in task && task.skipped)).length;
+    const observed = !baseline || done > 0 || plan.observed?.includes(category.id);
+    const percent = observed && planned.length > adjusted ? Math.round(done * 100 / planned.length) : null;
+    return { ...category, done, total: planned.length, adjusted, percent };
   });
 }
 
-const zone = 'Asia/Ho_Chi_Minh';
+const zone = defaultTimeZone;
 const dayKey = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
 const dayLabel = new Intl.DateTimeFormat('vi-VN', { timeZone: zone, weekday: 'long', day: 'numeric', month: 'long' });
 const fullDayLabel = new Intl.DateTimeFormat('vi-VN', { timeZone: zone, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
 const wallClock = new Intl.DateTimeFormat('en-GB', { timeZone: zone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 
-export function localDay() {
-  return dayKey.format(new Date());
+export function localDay(timeZone = zone, at = new Date()) {
+  return (timeZone === zone ? dayKey : new Intl.DateTimeFormat('en-CA', {
+    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
+  })).format(at);
 }
 
-export function localMinute() {
-  return minutesOf(wallClock.format(new Date())) ?? 0;
+export function localMinute(timeZone = zone, at = new Date()) {
+  return minutesOf((timeZone === zone ? wallClock : new Intl.DateTimeFormat('en-GB', {
+    timeZone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  })).format(at)) ?? 0;
 }
 
 export function nextActivity(activities: Activity[], day: string, today: string, minute: number) {
@@ -165,8 +213,7 @@ export function nextActivity(activities: Activity[], day: string, today: string,
 }
 
 export function optimizationPrompt(activity: Activity) {
-  if (activity.id === 'strength') return 'Dời buổi tập sang ';
-  if (activity.category === 'nutrition') return `Dời ${activity.id === 'lunch' ? 'bữa trưa' : 'bữa tối'} sang `;
+  if (activity.category === 'movement' || activity.category === 'nutrition') return `Dời “${activity.title.replace(/["“”]/g, '')}” sang `;
   if (isWorkActivity(activity)) return `Dời công việc “${activity.title.replace(/["“”]/g, '')}” sang `;
   return 'Lịch tiếp theo của mình là gì?';
 }
@@ -194,6 +241,14 @@ export function shiftDay(day: string, offset: number) {
 
 export function nextDay(day: string) {
   return shiftDay(day, 1);
+}
+
+export function weekdayOf(day: string) {
+  return parseDay(day).getUTCDay();
+}
+
+export function mondayOf(day: string) {
+  return shiftDay(day, -((weekdayOf(day) + 6) % 7));
 }
 
 export function formatDay(day: string, withYear = false) {
