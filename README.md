@@ -17,7 +17,7 @@ Copy `.env.example` to `.env.local` when you need configuration. With no AI prov
 
 ## Account storage
 
-Local development defaults to SQLite in `.bfit`. On Vercel set `BFIT_POSTGRES_URL` to a private PostgreSQL connection and run `npm run db:migrate` against the intended database before pointing the application to it. Use a database role that owns the private `bfit_member` schema. Keep the connection string server-side and enable TLS for a hosted database.
+Local development defaults to SQLite in `.bfit`. On Vercel the runtime accepts the Neon integration's `DATABASE_URL` or an explicit `BFIT_POSTGRES_URL` override. Apply the schema with `npm run db:migrate` using an explicit `BFIT_POSTGRES_URL`, or run `migrations/001_member_postgres.sql` in the PostgreSQL console for the intended environment. Use a database role that owns the private `bfit_member` schema. Keep the connection string server-side and enable TLS for a hosted database.
 
 To transfer a persistent SQLite installation, set `BFIT_SQLITE_IMPORT_FILE` to the absolute path of a consistent SQLite snapshot and run `npm run db:import-sqlite` against the migrated destination. The transfer preserves Member IDs, password verifiers, schedules, account revisions and action receipts. It rolls back on conflicting destination records. Members sign in again after the transfer.
 

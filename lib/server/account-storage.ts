@@ -16,7 +16,7 @@ let sql: ReturnType<typeof postgres> | undefined;
 
 function local() {
   if (sqlite) return sqlite;
-  if (process.env.VERCEL === '1') throw new AccountStorageUnavailable('Configure BFIT_POSTGRES_URL on Vercel');
+  if (process.env.VERCEL === '1') throw new AccountStorageUnavailable('Configure BFIT_POSTGRES_URL or DATABASE_URL on Vercel');
   const dir = process.env.BFIT_DATA_DIR || join(process.cwd(), '.bfit');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(join(dir, 'members.sqlite'));
@@ -55,7 +55,7 @@ function local() {
 }
 
 function remote() {
-  const url = process.env.BFIT_POSTGRES_URL;
+  const url = process.env.BFIT_POSTGRES_URL || (process.env.VERCEL === '1' ? process.env.DATABASE_URL : undefined);
   if (url && !sql) sql = postgres(url, { prepare: false, max: 3, max_pipeline: 1, idle_timeout: 20, connect_timeout: 8 });
   return sql;
 }

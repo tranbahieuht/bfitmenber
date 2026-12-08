@@ -40,7 +40,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
   const assignedPort = await port();
   const site = `http://localhost:${assignedPort}`;
   const headers = { origin: site };
-  const env = { ...process.env, BFIT_DATA_DIR: dir, BFIT_POSTGRES_URL: postgresUrl, VERCEL: postgres ? '1' : '',
+  const env = { ...process.env, BFIT_DATA_DIR: dir, BFIT_POSTGRES_URL: '', DATABASE_URL: postgresUrl, VERCEL: postgres ? '1' : '',
     BFIT_APP_ORIGIN: site, BFIT_BANA_URL: '', BFIT_BANA_TOKEN: '', BFIT_OPENAI_API_KEY: '', BFIT_OPENAI_MODEL: '' };
   let startup = '';
   let child: ReturnType<typeof spawn> | undefined;
@@ -68,7 +68,9 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     }
   }
   async function databaseScript(file: string, expectedExit: number) {
-    const job = spawn(process.execPath, [file], { env: { ...env, BFIT_SQLITE_IMPORT_FILE: source }, stdio: 'ignore' });
+    const job = spawn(process.execPath, [file], {
+      env: { ...env, BFIT_POSTGRES_URL: postgresUrl, BFIT_SQLITE_IMPORT_FILE: source }, stdio: 'ignore',
+    });
     assert.equal((await once(job, 'exit'))[0], expectedExit, file);
   }
   try {
