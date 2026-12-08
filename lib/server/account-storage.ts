@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import postgres from 'postgres';
@@ -80,10 +80,57 @@ function local() {
   return db;
 }
 
+type Remote = ReturnType<typeof postgres>;
+
+// PostgreSQL migrations are idempotent files in /migrations. The first query of
+// each server instance applies any file not yet recorded in schema_migrations,
+// under the same advisory lock as `npm run db:migrate`, so a deployment never
+// runs against an older schema. Once the schema is current this costs one query.
+let migrated: Promise<void> | undefined;
+let migrationFailedAt = 0;
+
+async function migrate(db: Remote) {
+  const directory = join(process.cwd(), 'migrations');
+  const files = readdirSync(directory).filter(file => /^\d+_[a-z_]+\.sql$/.test(file)).sort();
+  const applied = async (query: Remote | postgres.TransactionSql) => {
+    const [ledger] = await query.unsafe<{ ready: boolean }[]>("SELECT to_regclass('bfit_member.schema_migrations') IS NOT NULL AS ready");
+    if (!ledger?.ready) return new Set<string>();
+    return new Set((await query.unsafe<{ name: string }[]>('SELECT name FROM bfit_member.schema_migrations')).map(row => row.name));
+  };
+  const before = await applied(db);
+  if (files.every(file => before.has(file))) return;
+  await db.begin(async tx => {
+    await tx.unsafe('SELECT pg_advisory_xact_lock(294827, 1)');
+    const done = await applied(tx);
+    const missing = files.filter(file => !done.has(file));
+    for (const file of missing) await tx.unsafe(readFileSync(join(directory, file), 'utf8')).simple();
+    const now = Date.now();
+    for (const file of files) {
+      await tx.unsafe('INSERT INTO bfit_member.schema_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING', [file, now]);
+    }
+    if (missing.length) console.info(`BFit Member: applied ${missing.length} database migration(s): ${missing.join(', ')}`);
+  });
+}
+
 function remote() {
   const url = process.env.BFIT_POSTGRES_URL || (process.env.VERCEL === '1' ? process.env.DATABASE_URL : undefined);
   if (url && !sql) sql = postgres(url, { prepare: false, max: 3, max_pipeline: 1, idle_timeout: 20, connect_timeout: 8 });
   return sql;
+}
+
+async function ready() {
+  const db = remote();
+  if (!db) return undefined;
+  if (!migrated && Date.now() - migrationFailedAt > 60_000) {
+    migrated = migrate(db).catch(error => {
+      // Never log the connection string or query values; the code and message are enough.
+      console.error('BFit Member: database migration failed', (error as { code?: string }).code ?? '', (error as Error).message);
+      migrated = undefined;
+      migrationFailedAt = Date.now();
+    });
+  }
+  await migrated;
+  return db;
 }
 
 function localRows<T extends Record<string, unknown>>(query: string, values: Value[]) {
@@ -112,7 +159,7 @@ export async function redeemPasswordReset(digest: string, salt: string, verifier
 
 export async function accountRows<T extends Record<string, unknown>>(query: string, values: Value[] = []): Promise<T[]> {
   try {
-    const db = remote();
+    const db = await ready();
     if (db) return await db.unsafe<T[]>(query, values);
     await localQueue;
     return localRows<T>(query, values);
@@ -127,7 +174,7 @@ let localQueue = Promise.resolve();
 
 export async function accountTransaction<T>(run: (query: AccountQuery) => Promise<T>): Promise<T> {
   try {
-    const db = remote();
+    const db = await ready();
     if (db) return await db.begin(async tx => run(<R extends Row>(query: string, values: Value[] = []) => tx.unsafe<R[]>(query, values))) as T;
     let release!: () => void;
     const previous = localQueue;

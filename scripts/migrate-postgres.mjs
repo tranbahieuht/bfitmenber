@@ -11,6 +11,10 @@ try {
   await sql.begin(async transaction => {
     await transaction`SELECT pg_advisory_xact_lock(294827, 1)`;
     for (const migration of migrations) await transaction.unsafe(migration).simple();
+    // Same ledger the application reads at start-up to skip migrations already applied.
+    for (const file of files) {
+      await transaction.unsafe('INSERT INTO bfit_member.schema_migrations (name, applied_at) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING', [file, Date.now()]);
+    }
   });
   console.log(`BFit Member PostgreSQL migrations applied (${files.length}).`);
 } catch {

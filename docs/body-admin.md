@@ -52,7 +52,7 @@ BMI is shown only for members aged 18 or over, as a reference. Nothing is inferr
 
 ## Bootstrap and operations
 
-1. Apply migrations: `BFIT_POSTGRES_URL=… npm run db:migrate`.
+1. Migrations apply themselves on the first database query of each deployment (recorded in `schema_migrations`, serialised by advisory lock 294827/1). `BFIT_POSTGRES_URL=… npm run db:migrate` does the same by hand.
 2. Create the super admin: `BFIT_POSTGRES_URL=… ADMIN_INITIAL_PASSWORD=… npm run db:seed`. If the authenticator is lost, run it again with `--reset-admin`. Further owners can be created with `npm run admin:create -- --email … --allow-additional-owner`.
 3. Optional: set `BFIT_MEDIA_SECRET` (32+ characters) in Vercel; otherwise a key is generated in `app_keys`.
 4. Configure `BFIT_APP_ORIGIN`, `BFIT_RESET_MAIL_KEY` and `BFIT_RESET_MAIL_FROM` so invitations and resets are mailed.

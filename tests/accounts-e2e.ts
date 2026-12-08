@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { createServer as createMailServer } from 'node:http';
@@ -106,7 +107,9 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Initial accounts,
   try {
     if (socket) {
       await socket.start();
-      assert.equal((await run(['scripts/migrate-postgres.mjs'], { BFIT_POSTGRES_URL: postgresUrl })).code, 0);
+      // Mirror a database deployed before migrations 003+: only 001 and 002 applied, no ledger.
+      // The seed and the server must bring it up to date on their own, without `db:migrate`.
+      for (const file of ['001_member_postgres.sql', '002_password_resets.sql']) await db!.exec(readFileSync(join('migrations', file), 'utf8'));
     }
     // The seed refuses to create the admin without a password from the environment.
     const tsx = join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
@@ -123,6 +126,10 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Initial accounts,
     assert.equal(seeded.admin.username, 'tranbahieu');
     assert.equal(seeded.admin.role, 'super_admin');
     assert.match(seeded.admin.totpSecret, /^[A-Z2-7]{32}$/);
+    if (db) {
+      const ledger = await db.query<{ name: string }>('SELECT name FROM bfit_member.schema_migrations ORDER BY name');
+      assert.deepEqual(ledger.rows.map(row => row.name), ['001_member_postgres.sql', '002_password_resets.sql', '003_body_admin.sql', '004_accounts.sql', '005_migration_ledger.sql']);
+    }
     assert.deepEqual(Object.values(seeded.testAccounts), Array(5).fill('created'));
     assert(!first.output.includes(adminPassword), 'the admin password is never printed');
 

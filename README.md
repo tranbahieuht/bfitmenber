@@ -27,12 +27,12 @@ Apply migration `002_password_resets.sql` to the intended PostgreSQL database. T
 
 ## Body tracking and BFit Admin
 
-Apply migrations `003_body_admin.sql` and `004_accounts.sql` (`npm run db:migrate` applies every file in order; local SQLite applies it automatically). It adds access status, summaries, private body photos, admin identities, assignments, programme versions and the operational log.
+Migrations `003_body_admin.sql`, `004_accounts.sql` and `005_migration_ledger.sql` are applied automatically: on first use each server instance applies any file in `migrations/` not yet recorded in `bfit_member.schema_migrations`, under the same advisory lock as `npm run db:migrate` (local SQLite migrates itself too). The database role must own the `bfit_member` schema. It adds access status, summaries, private body photos, admin identities, assignments, programme versions and the operational log.
 
 Create the initial accounts from a trusted machine against the intended database. No password is hard-coded:
 
 ```sh
-BFIT_POSTGRES_URL=postgres://… npm run db:migrate
+BFIT_POSTGRES_URL=postgres://… npm run db:migrate   # optional; the server also does this
 BFIT_POSTGRES_URL=postgres://… ADMIN_INITIAL_PASSWORD=… npm run db:seed                    # super admin tranbahieu
 BFIT_POSTGRES_URL=postgres://… ADMIN_INITIAL_PASSWORD=… npm run db:seed -- --test-accounts  # plus test1…test5
 ```
