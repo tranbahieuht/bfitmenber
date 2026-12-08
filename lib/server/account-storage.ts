@@ -198,11 +198,16 @@ export async function accountTransaction<T>(run: (query: AccountQuery) => Promis
   }
 }
 
-export async function writeAccountState(id: string, revision: number, payload: string, receipt?: Receipt, extra?: (query: AccountQuery) => Promise<void>) {
-  const values = [payload, id, revision];
-  if (!receipt && !extra) return Boolean((await accountRows(update, values)).length);
+export async function writeAccountState(id: string, revision: number, payload: string, receipt?: Receipt, extra?: (query: AccountQuery) => Promise<void>, adminId?: string) {
+  const values = [payload, id, revision, ...(adminId ? [adminId] : [])];
+  const statement = adminId ? update.replace('RETURNING id', `AND EXISTS (
+    SELECT 1 FROM bfit_member.admin_users u WHERE u.id = $4 AND u.status = 'active' AND (u.role = 'owner' OR EXISTS (
+      SELECT 1 FROM bfit_member.admin_assignments a WHERE a.admin_id = u.id AND a.member_id = $2
+    ))
+  ) RETURNING id`) : update;
+  if (!receipt && !extra) return Boolean((await accountRows(statement, values)).length);
   return accountTransaction(async query => {
-    if (!(await query(update, values)).length) return false;
+    if (!(await query(statement, values)).length) return false;
     if (receipt) await query(audit, [id, receipt.requestId, receipt.fingerprint, receipt.action, Date.now()]);
     if (extra) await extra(query);
     return true;

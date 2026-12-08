@@ -156,6 +156,10 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     await page.getByLabel('Giờ thức dậy').fill('06:45');
     await page.getByLabel('Bữa trưa', { exact: true }).fill('12:00');
     await page.getByLabel('Bữa tối', { exact: true }).fill('19:00');
+    const waterGoal = page.getByRole('spinbutton', { name: /Mục tiêu uống nước mỗi ngày/ });
+    assert.match(await waterGoal.getAttribute('aria-describedby') ?? '', /hydration-help/);
+    await page.getByText('Nhập số mililít (ml). Ví dụ, nếu mục tiêu là 1,5 lít thì nhập 1500.').waitFor();
+    await waterGoal.fill('1500');
     await page.getByRole('button', { name: 'Tiếp tục' }).click();
     await page.getByLabel('Số buổi bạn muốn mỗi tuần').selectOption('4');
     await page.getByText('Thông tin cá nhân hóa thêm', { exact: true }).click();
@@ -170,6 +174,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     await page.getByText('Đi bộ đều và nghỉ đủ', { exact: true }).waitFor();
     assert.equal(await page.locator('#program-day-schedule button[aria-haspopup="dialog"]').count(), 4);
     const firstApproved = await account();
+    assert.equal(firstApproved.state.profile.hydrationMl, 1500);
     assert(firstApproved.state.weeks[today].days[today].activities.some((item: { protection?: string }) => item.protection === 'sleep'));
     assert.equal(firstApproved.state.life.profile.weightKg, 72);
     await page.getByRole('button', { name: /Chi tiết Dinh dưỡng/ }).click();

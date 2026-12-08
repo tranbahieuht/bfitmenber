@@ -1,34 +1,30 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
-import { bmiOf, bodySummary, formatWeek, genderLabels, photoLabels, trainingPlaceLabels, workNatureLabels } from '../../lib/body';
+import { useEffect, useState, type FormEvent } from 'react';
+import { bmiOf, bodySummary, formatWeek, photoLabels } from '../../lib/body';
 import { activeLocks, coachMode, lockScopeLabels, modeLabels, programModes, type CoachLock } from '../../lib/coach';
 import type { MemberState } from '../../lib/member-data';
-import { planFor } from '../../lib/member-data';
+import { profileFields, profileFieldLabels, type ProfileFields } from '../../lib/member-support';
 import { categories, clock, detailSummary, formatDay, mondayOf, ordered, shiftDay, type DayPlan } from '../../lib/plan';
 import { GlassButton } from '../glass';
-import { adminCall, formatTime } from './admin-client';
+import { Compare } from '../body-progress';
+import { adminCall, formatJoinDate, formatTime } from './admin-client';
 import type { LogRow, MemberDetail, Patch, PatchOutcome } from './admin-types';
 import { ProgramEditor } from './program-editor';
+import { Field, ProfileRecord, ProgramRecord, ProgressRecord, ScheduleRecord } from './member-record-views';
 import styles from './admin.module.css';
 
 const tabs = [
-  { id: 'overview', label: 'Tổng quan' }, { id: 'body', label: 'Cơ thể' }, { id: 'schedule', label: 'Lịch trình' },
-  { id: 'program', label: 'Chương trình' }, { id: 'progress', label: 'Tiến trình' }, { id: 'bana', label: 'BANA' }, { id: 'activity', label: 'Hoạt động' },
+  { id: 'overview', label: 'Tổng quan' }, { id: 'schedule', label: 'Lịch trình' }, { id: 'program', label: 'Chương trình' },
+  { id: 'progress', label: 'Tiến trình' }, { id: 'profile', label: 'Hồ sơ cá nhân' },
 ] as const;
 type Tab = typeof tabs[number]['id'];
 const statusLabels = { active: 'Đang hoạt động', invited: 'Chờ kích hoạt', locked: 'Tạm khóa' } as const;
 const outcomeLabels = { ok: 'Thành công', rejected: 'Bị từ chối', error: 'Lỗi', pending: 'Chờ duyệt', info: 'Ghi nhận' } as const;
 const outcomeTone = { ok: 'good', rejected: 'warn', error: 'bad', pending: 'info', info: undefined } as const;
-const activityLabels = { low: 'Ít vận động', moderate: 'Vừa phải', high: 'Nhiều' } as const;
-const experienceLabels = { starting: 'Mới bắt đầu', regular: 'Tập đều đặn', experienced: 'Có kinh nghiệm' } as const;
 const scale = ['', 'Rất thấp', 'Thấp', 'Bình thường', 'Tốt', 'Rất tốt'];
 
 interface Coach { id: string; email: string; status: string }
-
-function Field({ label, value }: { label: string; value?: string | number | null }) {
-  return <div><dt>{label}</dt><dd>{value === undefined || value === null || value === '' ? '—' : value}</dd></div>;
-}
 
 function Logs({ rows, empty }: { rows: LogRow[]; empty: string }) {
   if (!rows.length) return <p className={styles.empty}>{empty}</p>;
@@ -59,11 +55,26 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
   const [editing, setEditing] = useState<{ id: string; days: Record<string, DayPlan>; summary: string }>();
   const [assigned, setAssigned] = useState(initialAssigned);
   const [invitation, setInvitation] = useState<string>();
+  const [comparing, setComparing] = useState(false);
   // Lock expiry is evaluated at load and after every change (each change re-renders with a new detail).
   const [now, setNow] = useState(() => Date.now());
   const member = detail.member;
   const state = member.state as MemberState;
   const id = member.id;
+  const shareCare = Boolean(state.support?.shareCare);
+
+  useEffect(() => {
+    let disposed = false;
+    async function checkSharing() {
+      if (document.visibilityState !== 'visible') return;
+      const result = await adminCall<{ shareCare: boolean; sharePhotos: boolean }>(`/api/admin/members/${id}?sharing=1`, 'GET');
+      if (!disposed && (result.status === 403 || result.status === 404 ||
+        result.data && (shareCare !== result.data.shareCare || detail.sharePhotos !== result.data.sharePhotos))) window.location.reload();
+    }
+    const timer = window.setInterval(checkSharing, 15_000);
+    window.addEventListener('focus', checkSharing);
+    return () => { disposed = true; window.clearInterval(timer); window.removeEventListener('focus', checkSharing); };
+  }, [id, shareCare, detail.sharePhotos]);
 
   async function refreshLogs() {
     const result = await adminCall<{ logs: LogRow[] }>(`/api/admin/logs?member=${id}`, 'GET');
@@ -78,11 +89,11 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
     void refreshLogs();
     if (result.error) {
       const fresh = result.body as unknown as MemberDetail | undefined;
-      if (result.status === 409 && fresh?.member) setDetail({ member: fresh.member, versions: fresh.versions, photos: fresh.photos });
+      if (result.status === 409 && fresh?.member) setDetail({ member: fresh.member, versions: fresh.versions, photos: fresh.photos, sharePhotos: fresh.sharePhotos });
       return { error: result.error, details: result.details, conflict: result.status === 409 } satisfies PatchOutcome;
     }
     if (result.data?.deleted) { window.location.assign(new URL('/admin/members', window.location.origin)); return {}; }
-    const next = { member: result.data!.member, versions: result.data!.versions, photos: result.data!.photos };
+    const next = { member: result.data!.member, versions: result.data!.versions, photos: result.data!.photos, sharePhotos: result.data!.sharePhotos };
     setDetail(next);
     setNow(Date.now());
     return { detail: next, warnings: result.data!.warnings, extra: result.data as unknown as Record<string, unknown> };
@@ -98,21 +109,25 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
   async function saveProfile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const num = (key: string) => { const text = String(form.get(key) ?? '').trim().replace(',', '.'); return text ? Number(text) : undefined; };
-    await run({ action: 'profile', expectedRevision: member.revision, name: String(form.get('name') ?? '').trim(), goal: String(form.get('goal') ?? ''),
-      occupation: String(form.get('occupation') ?? ''), movementLimits: String(form.get('limits') ?? ''), instructions: String(form.get('instructions') ?? ''),
-      heightCm: num('heightCm'), weightKg: num('weightKg'), guidance: String(form.get('guidance') ?? 'normal') },
-    'Đã lưu hồ sơ. Thành viên và BANA dùng thông tin mới từ lần đọc tiếp theo.');
+    const before = profileFields(state);
+    const fields = Object.fromEntries((Object.keys(profileFieldLabels) as (keyof ProfileFields)[]).flatMap(key => {
+      if (!form.has(key)) return [];
+      const raw = String(form.get(key)).trim();
+      const value = key === 'heightCm' || key === 'weightKg' ? (raw ? Number(raw.replace(',', '.')) : undefined) : raw;
+      return value !== undefined && value !== (before[key] ?? '') ? [[key, value]] : [];
+    }));
+    await run({ action: 'profile.request', expectedRevision: member.revision, reason: form.get('reason'), fields }, 'Đã gửi đề xuất để thành viên xác nhận.');
   }
 
   async function addLock(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
+    const element = event.currentTarget;
+    const form = new FormData(element);
     const until = String(form.get('until') ?? '');
     const result = await run({ action: 'lock.add', expectedRevision: member.revision, scope: form.get('scope'), day: form.get('day'),
       category: form.get('scope') === 'group' ? form.get('category') : undefined, reason: String(form.get('reason') ?? '').trim(),
       ...(until ? { until: Date.parse(until) } : {}) }, 'Đã khóa. BANA sẽ không thay đổi phần này cho tới khi hết hạn hoặc được mở.');
-    if (result && !result.error) event.currentTarget?.reset();
+    if (result && !result.error) element.reset();
   }
 
   async function assign(coach: Coach, value: boolean) {
@@ -123,13 +138,10 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
   }
 
   const summary = bodySummary(state, today);
-  const body = state.body?.profile;
-  const life = state.life?.profile;
   const weeks = Object.entries(state.body?.weeks ?? {}).sort(([a], [b]) => b.localeCompare(a));
   const locks = activeLocks(state, now);
   const proposals = [...(state.coach?.proposals ?? [])].sort((a, b) => b.at - a.at);
   const monday = mondayOf(today);
-  const weekDays = Array.from({ length: 7 }, (_, index) => shiftDay(monday, index));
   const mode = coachMode(state);
 
   return <>
@@ -137,25 +149,29 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
       <div><h1>{state.name || member.email}</h1>
         <p>{member.username ? `@${member.username}` : member.email}{member.testAccount ? ' · tài khoản thử nghiệm' : ''} · <span className={styles.badge} data-tone={member.status === 'locked' ? 'bad' : member.status === 'invited' ? 'info' : 'good'}>{statusLabels[member.status]}</span>
           {member.deletionRequestedAt && <> · <span className={styles.badge} data-tone="bad">Yêu cầu xóa {formatTime(member.deletionRequestedAt)}</span></>}</p></div>
-      <span className={styles.badge} data-tone="info">Chế độ {mode}</span>
+      <span className={styles.badge} data-tone={shareCare ? 'good' : 'info'}>{shareCare ? 'Đã chia sẻ dữ liệu chăm sóc' : 'Chưa chia sẻ dữ liệu chăm sóc'}</span>
     </header>
     <div className={styles.tabs} role="tablist" aria-label="Hồ sơ thành viên">
-      {tabs.map(item => <button key={item.id} type="button" role="tab" aria-selected={tab === item.id} onClick={() => setTab(item.id)}>{item.label}</button>)}
+      {tabs.map((item, index) => <button key={item.id} type="button" id={`member-tab-${item.id}`} role="tab" aria-selected={tab === item.id}
+        aria-controls="member-record" tabIndex={tab === item.id ? 0 : -1} onClick={() => setTab(item.id)} onKeyDown={event => {
+          const next = event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length
+            : event.key === 'ArrowRight' ? (index + 1) % tabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : undefined;
+          if (next === undefined) return;
+          event.preventDefault();
+          setTab(tabs[next].id);
+          document.getElementById(`member-tab-${tabs[next].id}`)?.focus();
+        }}>{item.label}</button>)}
     </div>
     {notice && <p className={notice.tone === 'ok' ? styles.ok : styles.error} role={notice.tone === 'ok' ? 'status' : 'alert'}>{notice.text}</p>}
 
+    <div id="member-record" role="tabpanel" aria-labelledby={`member-tab-${tab}`} className={styles.recordPanels}>
     {tab === 'overview' && <div className={styles.grid2}>
       <section className={`glass-surface ${styles.panel}`}>
-        <h2>Thông tin cá nhân</h2>
+        <h2>Thông tin tài khoản</h2>
         <dl className={styles.kv}>
-          <Field label="Ngày sinh" value={body?.birthDate} /><Field label="Tuổi" value={summary.age} />
-          <Field label="Giới tính" value={body?.gender && genderLabels[body.gender]} /><Field label="Nghề nghiệp" value={life?.occupation} />
-          <Field label="Tính chất công việc" value={body?.workNature && workNatureLabels[body.workNature]} />
-          <Field label="Mục tiêu" value={state.profile?.goal} /><Field label="Giờ ngủ" value={state.profile ? `${state.profile.sleepStart} – ${state.profile.sleepEnd}` : undefined} />
-          <Field label="Mức vận động hằng ngày" value={life?.activity && activityLabels[life.activity]} /><Field label="Kinh nghiệm" value={life?.experience && experienceLabels[life.experience]} />
-          <Field label="Giờ làm việc" value={state.profile ? `${state.profile.workStart} – ${state.profile.workEnd}` : undefined} /><Field label="Trách nhiệm / thói quen" value={life?.responsibilities} />
-          <Field label="Giới hạn vận động" value={life?.movementLimits || state.profile?.limits} />
-          <Field label="Tạo lúc" value={formatTime(member.createdAt)} />
+          <Field label="Họ và tên" value={state.name} /><Field label="Tên đăng nhập" value={member.username} />
+          <Field label="Ngày tham gia" value={member.createdAt ? formatJoinDate(member.createdAt) : undefined} />
+          {shareCare && <><Field label="Mục tiêu" value={state.profile?.goal} /><Field label="Chế độ chương trình" value={mode} /></>}
         </dl>
       </section>
       <section className={`glass-surface ${styles.panel}`}>
@@ -192,67 +208,71 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
           </li>)}</ul> : <p className={styles.empty}>Chưa có tài khoản người phụ trách. Tạo trong Cài đặt.</p>}
         </>}
       </section>
-      <form className={`glass-surface ${styles.panel} ${styles.form}`} onSubmit={saveProfile} key={member.revision}>
-        <h2>Chỉnh hồ sơ và chỉ dẫn cho BANA</h2>
-        <div className={styles.fields}>
-          <label>Tên hiển thị<input name="name" defaultValue={state.name} required maxLength={40} /></label>
-          <label>Nghề nghiệp<input name="occupation" defaultValue={life?.occupation ?? ''} maxLength={220} /></label>
-          <label>Chiều cao (cm)<input name="heightCm" inputMode="decimal" defaultValue={life?.heightCm ?? ''} /></label>
-          <label>Cân nặng hiện tại (kg)<input name="weightKg" inputMode="decimal" defaultValue={life?.weightKg ?? ''} /></label>
-        </div>
-        <label>Mục tiêu{state.profile ? '' : ' (thành viên chưa thiết lập chương trình)'}<input name="goal" defaultValue={state.profile?.goal ?? ''} maxLength={220} disabled={!state.profile} /></label>
-        <label>Giới hạn vận động / chấn thương do thành viên cung cấp<input name="limits" defaultValue={life?.movementLimits ?? ''} maxLength={220} /></label>
-        <label>Nhịp vận động BANA được xếp<select name="guidance" defaultValue={state.coach?.guidance ?? 'normal'}>
-          <option value="normal">Theo hồ sơ và mức phục hồi</option><option value="lighter">Giảm cường độ</option><option value="rest">Tạm ngưng xếp vận động</option>
-        </select></label>
-        <label>Ghi chú của người phụ trách<textarea name="instructions" rows={3} defaultValue={state.coach?.instructions ?? ''} maxLength={600} /></label>
-        <p className={styles.muted}>Cân nặng mới được ghi vào lịch sử tuần hiện tại. Mục tiêu cân nặng do thành viên đặt và BANA không tự thay đổi.</p>
-        <div className={styles.actions}><GlassButton type="submit" className="button-bright" disabled={busy}>Lưu hồ sơ</GlassButton></div>
-      </form>
+      <details className={`glass-surface ${styles.panel} ${styles.full}`}>
+        <summary>Nhật ký hoạt động</summary><GlassButton onClick={refreshLogs}>Làm mới nhật ký</GlassButton>
+        <Logs rows={logs} empty="Chưa có hoạt động." />
+      </details>
     </div>}
 
-    {tab === 'body' && <div className={styles.grid2}>
-      <section className={`glass-surface ${styles.panel}`}>
-        <h2>Hồ sơ cơ thể</h2>
-        <dl className={styles.kv}>
-          <Field label="Chiều cao" value={summary.height && `${summary.height} cm`} /><Field label="Cân nặng hiện tại" value={summary.current && `${summary.current} kg`} />
-          <Field label="Cân nặng ban đầu" value={summary.starting && `${summary.starting} kg`} /><Field label="Mục tiêu" value={summary.target && `${summary.target} kg`} />
-          <Field label="Thay đổi" value={summary.change !== undefined ? `${summary.change > 0 ? '+' : ''}${summary.change} kg` : undefined} />
-          <Field label="BMI (tham khảo, người trưởng thành)" value={summary.bmi} />
-          <Field label="Nơi tập" value={body?.trainingPlace && trainingPlaceLabels[body.trainingPlace]} />
-          <Field label="Dụng cụ" value={body?.equipmentNotes || life?.equipment} />
-        </dl>
-        <p className={styles.muted}>BMI chỉ là chỉ số tham khảo; BFit không suy luận tỷ lệ mỡ hay tình trạng y khoa từ ảnh.</p>
-      </section>
-      <section className={`glass-surface ${styles.panel}`}>
-        <h2>Lịch sử cân nặng</h2>
+    {!shareCare && tab !== 'overview' && <section className={`glass-surface ${styles.panel}`}>
+      <p>Thành viên có thể bật chia sẻ dữ liệu chăm sóc trong hồ sơ tài khoản.</p>
+    </section>}
+
+    {shareCare && tab === 'profile' && <>
+      <ProfileRecord state={state} today={today} />
+      <form className={`glass-surface ${styles.panel} ${styles.form}`} onSubmit={saveProfile} key={member.revision}>
+        <h2>Đề xuất cập nhật hồ sơ</h2>
+        <div className={styles.fields}>
+          {(Object.keys(profileFieldLabels) as (keyof ProfileFields)[]).map(key => <label key={key}>{profileFieldLabels[key]}
+            <input name={key} defaultValue={profileFields(state)[key]} maxLength={key === 'name' ? 40 : 220} required={key === 'name'}
+              disabled={key === 'goal' && !state.profile} inputMode={key === 'heightCm' || key === 'weightKg' ? 'decimal' : undefined} /></label>)}
+        </div>
+        <label>Lý do đề xuất<input name="reason" required minLength={3} maxLength={300} /></label>
+        <p className={styles.muted}>Hồ sơ được cập nhật sau khi thành viên xác nhận. Một đề xuất mới sẽ thay thế đề xuất đang chờ.</p>
+        {state.support?.profileChange && <p className={styles.badge} data-tone="info">Chờ xác nhận · {formatTime(state.support.profileChange.at)}</p>}
+        <div className={styles.actions}><GlassButton type="submit" className="button-bright" disabled={busy}>Gửi đề xuất</GlassButton></div>
+      </form>
+    </>}
+
+    {tab === 'progress' && <>
+      {shareCare && <><ProgressRecord state={state} today={today} />
+      <details className={`glass-surface ${styles.panel}`}>
+        <summary>Lịch sử cân nặng</summary>
         {summary.weights.length ? <div className={styles.scroll}><table className={styles.table}>
           <thead><tr><th>Tuần</th><th>Cân nặng</th><th>BMI</th><th>Ghi lúc</th></tr></thead>
           <tbody>{[...summary.weights].reverse().map(entry => <tr key={`${entry.week}-${entry.at}`}><td>{formatWeek(entry.week)}</td><td>{entry.kg} kg</td>
             <td>{summary.age !== undefined && summary.age >= 18 ? bmiOf(entry.kg, summary.height) ?? '—' : '—'}</td><td>{formatTime(entry.at)}</td></tr>)}</tbody>
         </table></div> : <p className={styles.empty}>Chưa có số đo cân nặng.</p>}
-      </section>
-      <section className={`glass-surface ${styles.panel}`} style={{ gridColumn: '1 / -1' }}>
-        <h2>Ảnh tiến trình</h2>
-        {!body?.sharePhotos ? <p className={styles.empty}>Thành viên chưa đồng ý chia sẻ ảnh với người phụ trách. Ảnh vẫn được lưu riêng tư cho thành viên.</p>
+      </details></>}
+      <section className={`glass-surface ${styles.panel}`}>
+        <header><h2>Ảnh tiến trình</h2>
+          {new Set(detail.photos.map(photo => photo.week)).size > 1 && !comparing && <GlassButton onClick={() => setComparing(true)}>So sánh ảnh theo tuần</GlassButton>}
+        </header>
+        {!detail.sharePhotos ? <p className={styles.empty}>Thành viên chưa đồng ý chia sẻ ảnh với người phụ trách.</p>
           : detail.photos.length ? <div className={styles.photos}>{detail.photos.map(photo => <figure key={photo.id}>
             <img src={photo.url} alt={`${photoLabels[photo.angle]} tuần ${formatWeek(photo.week)}`} loading="lazy" referrerPolicy="no-referrer" />
             <figcaption>{photoLabels[photo.angle]} · {formatWeek(photo.week)}</figcaption>
           </figure>)}</div> : <p className={styles.empty}>Chưa có ảnh nào.</p>}
-        {body?.sharePhotos && <p className={styles.muted}>Mỗi lần xem ảnh được ghi nhật ký. Liên kết ảnh hết hạn sau 5 phút; tải lại trang để xem tiếp.</p>}
+        {comparing && detail.photos.length > 0 && <Compare photos={detail.photos} onClose={() => setComparing(false)} />}
       </section>
-    </div>}
+    </>}
 
-    {tab === 'schedule' && <div className={styles.grid2}>
-      <section className={`glass-surface ${styles.panel}`} style={{ gridColumn: '1 / -1' }}>
-        <h2>TimeLife tuần này ({formatDay(monday)} – {formatDay(shiftDay(monday, 6))})</h2>
-        <div className={styles.grid2}>{weekDays.map(day => <div key={day}><h3>{formatDay(day)}{day === today ? ' · hôm nay' : ''}</h3><DayList plan={planFor(state, day)} /></div>)}</div>
-        <p className={styles.muted}>Chỉnh sửa, thêm, xóa hoặc dời hoạt động trong tab Chương trình.</p>
-      </section>
+    {shareCare && tab === 'schedule' && <>
+      <ScheduleRecord state={state} today={today} />
+      <details className={`glass-surface ${styles.panel}`}>
+        <summary>Điều chỉnh chương trình của BFit và BANA</summary>
+        <Logs rows={logs.filter(row => row.event.startsWith('program.') || row.event.startsWith('timelife.'))} empty="Chưa có điều chỉnh được ghi nhận." />
+      </details>
+    </>}
+
+    {shareCare && tab === 'program' && <>
+      <ProgramRecord state={state} today={today} />
+      <details className={`glass-surface ${styles.panel}`}><summary>Khóa chương trình</summary>
+      <div className={styles.grid2}>
       <section className={`glass-surface ${styles.panel}`}>
         <h2>Khóa đang áp dụng</h2>
         {locks.length ? <ul className={styles.list}>{locks.map((lock: CoachLock) => <li key={lock.id}>
-          <span>{lockScopeLabels[lock.scope]} · {lock.scope === 'week' || lock.scope === 'group' ? `tuần ${formatDay(lock.day)}` : formatDay(lock.day)}
+          <span>{lockScopeLabels[lock.scope]} · {lock.scope === 'week' || lock.scope === 'group' && !lock.singleDay ? `tuần ${formatDay(lock.day)}` : formatDay(lock.day)}
             {lock.category ? ` · ${categories.find(item => item.id === lock.category)?.name}` : ''}<br /><small>{lock.reason} · {lock.until ? `đến ${formatTime(lock.until)}` : 'đến khi mở thủ công'}</small></span>
           <GlassButton disabled={busy} onClick={() => run({ action: 'lock.remove', expectedRevision: member.revision, id: lock.id }, 'Đã mở khóa.')}>Mở khóa</GlassButton>
         </li>)}</ul> : <p className={styles.empty}>Chưa có khóa nào. BANA được tối ưu theo chế độ {mode}.</p>}
@@ -269,23 +289,33 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
         <p className={styles.muted}>Khóa hoạt động riêng lẻ ngay trong trình chỉnh chương trình. Khóa vẫn tuân thủ kiểm tra an toàn.</p>
         <div className={styles.actions}><GlassButton type="submit" className="button-bright" disabled={busy}>Thêm khóa</GlassButton></div>
       </form>
-    </div>}
+      </div></details>
 
-    {tab === 'program' && <>
-      <section className={`glass-surface ${styles.panel}`}>
-        <h2>Chế độ vận hành</h2>
+      <details className={`glass-surface ${styles.panel}`}>
+        <summary>Chế độ vận hành và chỉ dẫn cho BANA</summary>
         <div className={styles.actions} role="radiogroup" aria-label="Chế độ">
           {programModes.map(value => <GlassButton key={value} aria-pressed={mode === value} className={mode === value ? 'button-bright' : ''} disabled={busy || mode === value}
             onClick={() => run({ action: 'mode', expectedRevision: member.revision, mode: value }, `Đã chuyển sang ${value}.`)}>{value}</GlassButton>)}
         </div>
         <p className={styles.muted}>{modeLabels[mode].detail}</p>
-      </section>
-      <section className={`glass-surface ${styles.panel}`}>
-        <h2>Chỉnh chương trình và TimeLife</h2>
+        <form className={styles.form} key={member.revision} onSubmit={event => {
+          event.preventDefault();
+          const form = new FormData(event.currentTarget);
+          void run({ action: 'guidance', expectedRevision: member.revision, guidance: form.get('guidance'), instructions: form.get('instructions') }, 'Đã lưu chỉ dẫn cho BANA.');
+        }}>
+          <label>Nhịp vận động<select name="guidance" defaultValue={state.coach?.guidance ?? 'normal'}>
+            <option value="normal">Theo hồ sơ và mức phục hồi</option><option value="lighter">Giảm cường độ</option><option value="rest">Tạm ngưng xếp vận động</option>
+          </select></label>
+          <label>Chỉ dẫn cho BANA<textarea name="instructions" rows={3} defaultValue={state.coach?.instructions ?? ''} maxLength={600} /></label>
+          <div><GlassButton type="submit" disabled={busy}>Lưu chỉ dẫn</GlassButton></div>
+        </form>
+      </details>
+      <details className={`glass-surface ${styles.panel}`}>
+        <summary>Chỉnh chương trình chăm sóc</summary>
         <ProgramEditor key={`${member.revision}`} state={state} revision={member.revision} today={today} patch={patch} />
-      </section>
-      <section className={`glass-surface ${styles.panel}`}>
-        <h2>Lịch sử phiên bản</h2>
+      </details>
+      <details className={`glass-surface ${styles.panel}`}>
+        <summary>Lịch sử phiên bản</summary>
         {detail.versions.length ? <div className={styles.scroll}><table className={styles.table}>
           <thead><tr><th>#</th><th>Thời gian</th><th>Nguồn</th><th>Người thực hiện</th><th>Lý do</th><th /></tr></thead>
           <tbody>{detail.versions.map(version => <tr key={version.id}><td>{version.revision}</td><td>{formatTime(version.at)}</td><td>{version.source}</td>
@@ -295,10 +325,10 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
               if (reason && reason.trim().length >= 3) void run({ action: 'version.restore', expectedRevision: member.revision, versionId: version.id, reason: reason.trim() }, 'Đã khôi phục. Thành viên nhận lịch cũ ở lần đồng bộ tiếp theo.');
             }}>Khôi phục bản trước</GlassButton></td></tr>)}</tbody>
         </table></div> : <p className={styles.empty}>Chưa có phiên bản nào. Mỗi lần lưu, duyệt hoặc khôi phục sẽ tạo một phiên bản.</p>}
-      </section>
+      </details>
     </>}
 
-    {tab === 'progress' && <section className={`glass-surface ${styles.panel}`}>
+    {shareCare && tab === 'progress' && <><section className={`glass-surface ${styles.panel}`}>
       <h2>Cập nhật tiến trình theo tuần</h2>
       {weeks.length ? <div className={styles.scroll}><table className={styles.table}>
         <thead><tr><th>Tuần</th><th>Cân nặng</th><th>Năng lượng</th><th>Giấc ngủ</th><th>Mức phù hợp</th><th>Khó khăn / ghi chú</th><th>Đánh giá BANA</th></tr></thead>
@@ -307,10 +337,25 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
           <td>{[entry.difficulty, entry.note].filter(Boolean).join(' · ') || '—'}</td>
           <td>{entry.review ? <>{entry.review.findings.join(' ')}<br /><small className={styles.muted}>{entry.review.focus} · {entry.review.status} · {entry.review.action}</small></> : '—'}</td></tr>)}</tbody>
       </table></div> : <p className={styles.empty}>Thành viên chưa cập nhật tiến trình tuần nào.</p>}
-    </section>}
+    </section>
+    <section className={`glass-surface ${styles.panel}`}>
+      <h2>Ghi chú chuyên môn</h2>
+      <form className={styles.form} onSubmit={async event => {
+        event.preventDefault();
+        const element = event.currentTarget;
+        const result = await run({ action: 'support.note', expectedRevision: member.revision, text: new FormData(element).get('note') }, 'Đã gửi hướng dẫn đến hồ sơ của thành viên.');
+        if (result && !result.error) element.reset();
+      }}>
+        <label>Hướng dẫn gửi thành viên<textarea name="note" rows={3} required minLength={3} maxLength={800} /></label>
+        <div><GlassButton type="submit" className="button-bright" disabled={busy}>Gửi hướng dẫn</GlassButton></div>
+      </form>
+      {state.support?.notes?.length ? <ul className={styles.list}>{state.support.notes.map(note => <li key={note.id}>{note.text}<small>{formatTime(note.at)}</small></li>)}</ul>
+        : <p className={styles.empty}>Chưa có hướng dẫn đã gửi.</p>}
+    </section></>}
 
-    {tab === 'bana' && <>
-      <section className={`glass-surface ${styles.panel}`}>
+    {shareCare && tab === 'program' && <>
+      <details className={`glass-surface ${styles.panel}`}>
+        <summary>BANA · Tạo lại và duyệt chương trình</summary>
         <header><h2>Đề xuất của BANA</h2>
           <div className={styles.actions}>
             <GlassButton disabled={busy || !state.profile} onClick={() => run({ action: 'bana.regenerate', expectedRevision: member.revision, week: monday }, 'BANA đã tạo bản xem trước cho tuần này.')}>Tạo lại tuần này</GlassButton>
@@ -345,17 +390,8 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
               return Boolean(result && !result.error);
             }} />}
         </article>) : <p className={styles.empty}>Chưa có đề xuất nào.</p>}
-      </section>
-      <section className={`glass-surface ${styles.panel}`}>
-        <h2>Lượt chạy BANA của thành viên</h2>
-        <Logs rows={logs.filter(row => row.source === 'BANA')} empty="Chưa có lượt chạy BANA nào được ghi nhận." />
-      </section>
+      </details>
     </>}
-
-    {tab === 'activity' && <section className={`glass-surface ${styles.panel}`}>
-      <header><h2>Nhật ký hoạt động</h2><GlassButton onClick={refreshLogs}>Làm mới</GlassButton></header>
-      <p className={styles.muted}>Hội thoại riêng giữa thành viên và BANA không hiển thị trong khu vực quản trị.</p>
-      <Logs rows={logs} empty="Chưa có hoạt động." />
-    </section>}
+    </div>
   </>;
 }

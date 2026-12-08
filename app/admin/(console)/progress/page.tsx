@@ -14,7 +14,7 @@ function change(current?: number, starting?: number) {
 
 export default async function Progress() {
   const admin = await requireAdmin();
-  const members = (await listMembers(admin)).filter(member => member.status === 'active');
+  const members = (await listMembers(admin)).filter(member => member.status === 'active' && member.summary.shareCare);
   const week = bodyWeek();
   const done = members.filter(member => (member.summary.checkInWeek ?? '') >= week);
   const pending = members.filter(member => (member.summary.checkInWeek ?? '') < week);

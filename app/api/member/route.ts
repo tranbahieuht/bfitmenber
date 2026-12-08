@@ -3,7 +3,8 @@ import { z } from 'zod';
 import { actionFingerprint, authorizedOrigin, cookieName, findAccount, receiptFor, saveState } from '../../../lib/server/accounts';
 import { bodyProfileSchema, dateSchema, memberSchema, profileSchema, reviewSchema } from '../../../lib/server/member-schema';
 import { ageOn } from '../../../lib/body';
-import { coachMode, hasLocksInWeek } from '../../../lib/coach';
+import { profileFields, type ProfileFields } from '../../../lib/member-support';
+import { coachMode, hasLocksInWeek, stampLocks } from '../../../lib/coach';
 import { draftProgram } from '../../../lib/program-governance';
 import { mondayOf } from '../../../lib/plan';
 import type { LogEntry } from '../../../lib/server/audit';
@@ -31,6 +32,8 @@ const command = z.discriminatedUnion('action', [
     profile: profileSchema.optional(), lifeProfile: lifeProfileSchema.optional(), review: reviewSchema.optional() }),
   z.object({ ...identity, action: z.literal('decide'), id: z.uuid(), accept: z.boolean() }),
   z.object({ ...identity, action: z.literal('undo'), day: dateSchema }),
+  z.object({ ...identity, action: z.literal('support.consent'), share: z.boolean() }),
+  z.object({ ...identity, action: z.literal('support.decide'), id: z.uuid(), accept: z.boolean() }),
   z.object({ ...identity, action: z.literal('work-block'), day: dateSchema, title: workTitle, start: minute, end: minute,
     edit: z.object({ id: z.string().max(80), title: z.string().max(100), start: minute, duration: z.number().int().min(1).max(1439) }).optional() }),
 ]);
@@ -58,8 +61,8 @@ const PUTHandler = async (request: NextRequest) => {
     return NextResponse.json({ error: 'Thay đổi chạm vào lịch cố định, giờ nghỉ hoặc nội dung chương trình được bảo vệ.', account }, { status: 422, headers });
   }
   // Server-owned sections are never replaced by a whole-state client write.
-  const { profile, chats, decisions, undo, history, weeks, issued, life, body: bodyState, coach } = account.state;
-  const state = addNotices({ ...incoming, profile, chats, decisions, undo, history, weeks, issued, life, body: bodyState, coach }, today, localMinute(zone, now), +now);
+  const { profile, chats, decisions, undo, history, weeks, issued, life, body: bodyState, coach, support } = account.state;
+  const state = addNotices({ ...incoming, profile, chats, decisions, undo, history, weeks, issued, life, body: bodyState, coach, support }, today, localMinute(zone, now), +now);
   if (!await saveState(account, revision, state)) {
     return NextResponse.json({ error: 'Dữ liệu đã thay đổi ở phiên khác. Hãy thử lại trên lịch mới nhất.', account: await findAccount(token) ?? null }, { status: 409, headers });
   }
@@ -93,7 +96,40 @@ const PATCHHandler = async (request: NextRequest) => {
   const now = new Date();
   const today = localDay(zone, now);
   const currentMinute = localMinute(zone, now);
-  if (action.action === 'profile' || action.action === 'program') {
+  if (action.action === 'support.consent') {
+    state = { ...state, support: { ...state.support, shareCare: action.share, consentAt: +now,
+      profileChange: action.share ? state.support?.profileChange : undefined } };
+    if (!action.share && state.coach) {
+      state = stampLocks({ ...state, coach: { ...state.coach, mode: 'HYBRID', locks: [], guidance: undefined, instructions: undefined,
+        proposals: state.coach.proposals.filter(item => item.status !== 'pending'), updatedAt: +now } }, +now);
+    }
+    logs.push({ actor: 'member', source: 'MEMBER', event: 'consent.care', outcome: 'info',
+      summary: action.share ? 'Thành viên bật chia sẻ dữ liệu chăm sóc.' : 'Thành viên rút quyền chia sẻ dữ liệu chăm sóc.' });
+  } else if (action.action === 'support.decide') {
+    const proposal = state.support?.profileChange;
+    if (!state.support?.shareCare || !proposal || proposal.id !== action.id) return conflict();
+    const { name, goal, occupation, movementLimits, heightCm, weightKg } = proposal.fields;
+    const current = profileFields(state);
+    if (action.accept) {
+      if ((Object.keys(proposal.fields) as (keyof ProfileFields)[]).some(key => current[key] !== proposal.before[key])) {
+        return NextResponse.json({ error: 'Hồ sơ đã thay đổi. Từ chối đề xuất này và yêu cầu bản mới.', account }, { status: 409, headers });
+      }
+      state = { ...state, name: name ?? state.name,
+        profile: state.profile && { ...state.profile, goal: goal ?? state.profile.goal } };
+      if (occupation !== undefined || movementLimits !== undefined || heightCm !== undefined || weightKg !== undefined) {
+        const profile = { ...state.life?.profile,
+          ...(occupation !== undefined ? { occupation: occupation || undefined } : {}),
+          ...(movementLimits !== undefined ? { movementLimits: movementLimits || undefined } : {}),
+          ...(heightCm !== undefined ? { heightCm } : {}), ...(weightKg !== undefined ? { weightKg } : {}) };
+        const result = runLifeAction(state, { type: 'profile', profile }, { today, minute: currentMinute, at: +now }, account.id);
+        if ('issue' in result) return NextResponse.json({ error: result.issue }, { status: result.status ?? 422, headers });
+        state = result.state;
+      }
+    }
+    state = { ...state, support: { ...state.support, profileChange: undefined } };
+    logs.push({ actor: 'member', source: 'MEMBER', event: 'member.profile.decide', outcome: action.accept ? 'ok' : 'rejected',
+      summary: action.accept ? 'Thành viên xác nhận cập nhật hồ sơ.' : 'Thành viên từ chối cập nhật hồ sơ.' });
+  } else if (action.action === 'profile' || action.action === 'program') {
     const profile = action.profile ?? state.profile;
     if (!profile) return NextResponse.json({ error: 'Bạn cần hoàn thành hồ sơ trước.' }, { status: 422, headers });
     const birth = action.action === 'profile' && action.body ? action.body.birthDate : state.body?.profile?.birthDate;
@@ -106,7 +142,7 @@ const PATCHHandler = async (request: NextRequest) => {
     if (action.action === 'profile' && action.name) state = { ...state, name: action.name };
     if (action.action === 'profile' && action.body) {
       const previous = state.body?.profile ?? {};
-      const next = { ...action.body, startingAt: previous.startingAt, photoConsentAt: previous.photoConsentAt };
+      const next = { ...action.body, startingKg: action.body.startingKg ?? previous.startingKg, startingAt: previous.startingAt, photoConsentAt: previous.photoConsentAt };
       if (next.startingKg !== undefined && (next.startingKg !== previous.startingKg || !next.startingAt)) next.startingAt = previous.startingAt ?? +now;
       if (Boolean(next.sharePhotos) !== Boolean(previous.sharePhotos)) {
         next.photoConsentAt = +now;

@@ -4,10 +4,10 @@ import { programModes, lockScopes, supervised, type ProgramSnapshot } from '../.
 import { lifeTimeZone } from '../../../../../lib/life-data';
 import { localDay, localMinute, mondayOf } from '../../../../../lib/plan';
 import { addLock, adminSavePlans, decideProposal, draftProgram, removeLock, restoreProgramVersion, setMode } from '../../../../../lib/program-governance';
-import { recordWeight } from '../../../../../lib/body';
-import type { Admin } from '../../../../../lib/server/admin-auth';
+import { profileFields, type ProfileFields } from '../../../../../lib/member-support';
+import { canAccessMember, type Admin } from '../../../../../lib/server/admin-auth';
 import { adminError, adminHeaders, guardAdmin } from '../../../../../lib/server/admin-http';
-import { adminView, adminWrite, deleteMember, loadMember, markDeletion, memberVersions, readVersion, sendInvitation, sendPasswordReset, setAccess, sharedPhotos, type MemberRecord } from '../../../../../lib/server/admin-service';
+import { adminView, adminWrite, deleteMember, loadMember, markDeletion, memberSharing, memberVersions, readVersion, sendInvitation, sendPasswordReset, setAccess, sharedPhotos, type MemberRecord } from '../../../../../lib/server/admin-service';
 import { logEvent, type LogEntry, type VersionEntry } from '../../../../../lib/server/audit';
 import { dateSchema, plan as planSchema } from '../../../../../lib/server/member-schema';
 import { readJson, withAccountStorage } from '../../../../../lib/server/http';
@@ -19,10 +19,15 @@ const revision = { expectedRevision: z.number().int().nonnegative() };
 const reason = z.string().trim().min(3).max(300);
 const days = z.record(dateSchema, planSchema).refine(value => Object.keys(value).length > 0 && Object.keys(value).length <= 14);
 const schema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('profile'), ...revision, name: z.string().trim().min(1).max(40), goal: z.string().trim().max(220),
-    occupation: z.string().trim().max(220), movementLimits: z.string().trim().max(220), instructions: z.string().trim().max(600),
+  z.object({ action: z.literal('profile.request'), ...revision, reason, fields: z.strictObject({
+    name: z.string().trim().min(1).max(40).optional(), goal: z.string().trim().max(220).optional(),
+    occupation: z.string().trim().max(220).optional(), movementLimits: z.string().trim().max(220).optional(),
+    heightCm: z.number().min(100).max(250).optional(), weightKg: z.number().min(25).max(350).multipleOf(0.1).optional(),
+  }) }),
+  z.object({ action: z.literal('support.note'), ...revision, text: z.string().trim().min(3).max(800) }),
+  z.object({ action: z.literal('guidance'), ...revision, instructions: z.string().trim().max(600),
     guidance: z.enum(['normal', 'lighter', 'rest']).optional(),
-    heightCm: z.number().min(100).max(250).optional(), weightKg: z.number().min(25).max(350).multipleOf(0.1).optional() }),
+  }),
   z.object({ action: z.literal('status'), status: z.enum(['active', 'locked']) }),
   z.object({ action: z.literal('invite') }),
   z.object({ action: z.literal('reset') }),
@@ -42,7 +47,8 @@ type Action = z.infer<typeof schema>;
 type Change = { state: MemberState; logs: Omit<LogEntry, 'memberId'>[]; version?: VersionEntry; warnings?: string[] };
 
 async function detail(record: MemberRecord) {
-  return { member: adminView(record), versions: await memberVersions(record.id), photos: await sharedPhotos(record) };
+  return { member: adminView(record), versions: record.state.support?.shareCare ? await memberVersions(record.id) : [], photos: await sharedPhotos(record),
+    sharePhotos: Boolean(record.state.body?.profile?.sharePhotos) };
 }
 
 function admin(entry: { event: string; summary: string; outcome?: LogEntry['outcome'] }): Omit<LogEntry, 'memberId'> {
@@ -54,21 +60,30 @@ async function stateChange(actor: Admin, record: MemberRecord, action: Exclude<A
   const now = Date.now();
   const today = localDay(lifeTimeZone(record.state.life), new Date(now));
   const state = record.state;
+  if (!state.support?.shareCare) return { issue: 'Thành viên chưa bật chia sẻ dữ liệu chăm sóc.', status: 403 };
   switch (action.action) {
-    case 'profile': {
-      const life = { ...state.life?.profile, occupation: action.occupation || undefined, movementLimits: action.movementLimits || undefined,
-        ...(action.heightCm ? { heightCm: action.heightCm } : {}) };
-      let next: MemberState = { ...state, name: action.name, life: { ...state.life, profile: life },
-        ...(state.profile ? { profile: { ...state.profile, goal: action.goal } } : {}) };
-      if (action.weightKg !== undefined && action.weightKg !== state.life?.profile?.weightKg) next = recordWeight(next, action.weightKg, now);
+    case 'profile.request': {
+      const before = profileFields(state);
+      const fields = Object.fromEntries(Object.entries(action.fields).filter(([key, value]) => (before[key as keyof ProfileFields] ?? '') !== value)) as ProfileFields;
+      if (!Object.keys(fields).length) return { issue: 'Chưa có thay đổi để đề xuất.' };
+      if (fields.goal !== undefined && !state.profile) return { issue: 'Thành viên cần hoàn thành thiết lập trước khi cập nhật mục tiêu.' };
+      const profileChange = { id: crypto.randomUUID(), at: now, reason: action.reason, fields,
+        before: Object.fromEntries(Object.entries(before).filter(([key]) => key in fields)) };
+      return { state: { ...state, support: { ...state.support, profileChange } },
+        logs: [admin({ event: 'member.profile.request', summary: 'Gửi đề xuất cập nhật hồ sơ để thành viên xác nhận.' })] };
+    }
+    case 'support.note': {
+      const note = { id: crypto.randomUUID(), at: now, text: action.text };
+      return { state: { ...state, support: { ...state.support, notes: [note, ...(state.support.notes ?? [])] } },
+        logs: [admin({ event: 'member.support.note', summary: 'Gửi hướng dẫn chăm sóc cho thành viên.' })] };
+    }
+    case 'guidance': {
       const guidance = action.guidance === undefined ? state.coach?.guidance : action.guidance === 'normal' ? undefined : action.guidance;
-      if (action.instructions !== (state.coach?.instructions ?? '') || guidance !== state.coach?.guidance) {
-        next = { ...next, coach: { ...supervised(next, now).coach!, instructions: action.instructions || undefined, guidance, updatedAt: now } };
-      }
-      if (guidance === 'rest' || action.movementLimits) {
+      let next: MemberState = { ...state, coach: { ...supervised(state, now).coach!, instructions: action.instructions || undefined, guidance, updatedAt: now } };
+      if (guidance === 'rest') {
         next = protectFutureMovement(next, { today, minute: localMinute(lifeTimeZone(state.life), new Date(now)), at: now });
       }
-      return { state: next, logs: [admin({ event: 'member.profile', summary: 'Cập nhật thông tin thành viên và chỉ dẫn cho BANA.' })] };
+      return { state: next, logs: [admin({ event: 'program.guidance', summary: 'Cập nhật chỉ dẫn chăm sóc cho BANA.' })] };
     }
     case 'mode':
       return { state: setMode(state, action.mode, now), logs: [admin({ event: 'program.mode', summary: `Chuyển chế độ vận hành sang ${action.mode}.` })] };
@@ -83,7 +98,7 @@ async function stateChange(actor: Admin, record: MemberRecord, action: Exclude<A
       return { state: next, logs: [admin({ event: 'program.unlock', summary: 'Mở khóa thủ công.' })] };
     }
     case 'program.save': {
-      const result = adminSavePlans(state, action.days, today, now);
+      const result = adminSavePlans(state, action.days, today, now, actor.email);
       if ('issue' in result) return result;
       return { state: result.state, warnings: result.warnings,
         version: { actor: actor.email, source: 'ADMIN', reason: action.reason, before: result.before, after: result.after },
@@ -112,7 +127,7 @@ async function stateChange(actor: Admin, record: MemberRecord, action: Exclude<A
       const version = await readVersion(record.id, action.versionId);
       if (!version) return { issue: 'Không tìm thấy phiên bản.', status: 404 };
       const snapshot = version.before as ProgramSnapshot;
-      const restored = restoreProgramVersion(state, snapshot, today, now);
+      const restored = restoreProgramVersion(state, snapshot, today, now, actor.email);
       if ('issue' in restored) return restored;
       return { state: restored.state, warnings: restored.warnings,
         version: { actor: actor.email, source: 'ADMIN', reason: `Khôi phục phiên bản ${version.revision}: ${action.reason}`, before: restored.before, after: restored.after },
@@ -125,8 +140,13 @@ const GETHandler = async (request: NextRequest, context: { params: Promise<{ id:
   const { id } = await context.params;
   const actor = await guardAdmin(request, { member: id });
   if (actor instanceof NextResponse) return actor;
+  if (request.nextUrl.searchParams.get('sharing') === '1') {
+    const sharing = await memberSharing(id);
+    return sharing ? NextResponse.json(sharing, { headers: adminHeaders }) : adminError('Không tìm thấy thành viên.', 404);
+  }
   const record = await loadMember(id);
   if (!record) return adminError('Không tìm thấy thành viên.', 404);
+  await logEvent({ memberId: id, actor: actor.email, source: 'ADMIN', event: 'access.member', outcome: 'info', summary: 'Đọc hồ sơ thành viên.' });
   return NextResponse.json(await detail(record), { headers: adminHeaders });
 };
 
@@ -176,7 +196,10 @@ const PATCHHandler = async (request: NextRequest, context: { params: Promise<{ i
   const change = await stateChange(actor, record, action);
   if ('issue' in change) return adminError(change.issue, change.status ?? 422, { details: change.details });
   if (!await adminWrite(actor, record, record.revision, change.state, { logs: change.logs, version: change.version })) {
-    return adminError('Dữ liệu vừa được cập nhật ở nơi khác. Hãy xem bản mới nhất rồi thử lại.', 409, await detail((await loadMember(id))!));
+    if (!await canAccessMember(actor, id)) return adminError('Không tìm thấy thành viên.', 404);
+    const latest = await loadMember(id);
+    if (!latest) return adminError('Không tìm thấy thành viên.', 404);
+    return adminError('Dữ liệu vừa được cập nhật ở nơi khác. Hãy xem bản mới nhất rồi thử lại.', 409, await detail(latest));
   }
   return NextResponse.json({ ...(await detail((await loadMember(id))!)), warnings: change.warnings ?? [] }, { headers: adminHeaders });
 };

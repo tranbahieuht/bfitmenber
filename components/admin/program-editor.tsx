@@ -42,7 +42,7 @@ function describeChanges(before: DayPlan, after: DayPlan) {
       if (prior.start !== item.start) parts.push(`${clock(prior.start)} → ${clock(item.start)}`);
       if (prior.duration !== item.duration) parts.push(`${prior.duration} → ${item.duration} phút`);
       if (prior.category !== item.category) parts.push('đổi nhóm');
-      if (JSON.stringify(prior.detail ?? {}) !== JSON.stringify(item.detail ?? {})) parts.push('cập nhật chi tiết bài tập');
+      if (JSON.stringify(prior.detail ?? {}) !== JSON.stringify(item.detail ?? {})) parts.push('cập nhật hướng dẫn chăm sóc');
       if (parts.length) lines.push(`“${prior.title}”: ${parts.join(', ')}`);
     }
     old.delete(item.id);
@@ -153,9 +153,9 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
   return <div className={styles.editor}>
     {seed && <p className={styles.muted}>{seedLabel}</p>}
     <div className={styles.toolbar}>
-      <GlassButton onClick={() => setMonday(shiftDay(monday, -7))} disabled={Boolean(seed) || monday <= mondayOf(today)} aria-label="Tuần trước">‹</GlassButton>
+      <GlassButton onClick={() => { setMonday(shiftDay(monday, -7)); setDay(shiftDay(day, -7)); }} disabled={Boolean(seed)} aria-label="Tuần trước">‹</GlassButton>
       <strong>Tuần {formatDay(monday)} – {formatDay(shiftDay(monday, 6))}</strong>
-      <GlassButton onClick={() => setMonday(shiftDay(monday, 7))} disabled={Boolean(seed) || monday >= shiftDay(mondayOf(today), 14)} aria-label="Tuần sau">›</GlassButton>
+      <GlassButton onClick={() => { setMonday(shiftDay(monday, 7)); setDay(shiftDay(day, 7)); }} disabled={Boolean(seed)} aria-label="Tuần sau">›</GlassButton>
     </div>
     <div className={styles.week} role="group" aria-label="Chọn ngày">
       {days.map((value, index) => <button key={value} type="button" aria-pressed={value === day} data-changed={changedDays.includes(value)}
@@ -166,6 +166,10 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
     {past && <p className={styles.muted}>Ngày đã qua chỉ để xem. Lịch sử không bị chỉnh sửa.</p>}
     <div className={styles.rows}>
       {ordered(plan.activities).map(item => {
+        if (!item.category || item.origin === 'member') return null;
+        if (item.completed) return <div key={item.id} className={styles.recordDay}>
+          <strong>{item.title}</strong><p className={styles.muted}>{clock(item.start)} · {item.duration} phút · Đã hoàn thành</p>
+        </div>;
         const sleep = item.protection === 'sleep';
         return <div key={item.id} className={styles.row} data-issue={overlapping.has(item.id)} data-locked={Boolean(item.adminLock)}>
           <label>Bắt đầu<input type="time" value={clock(item.start)} disabled={past} onChange={event => {
@@ -186,7 +190,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
               title={dirty ? 'Lưu thay đổi trước khi khóa' : item.adminLock ? 'Mở khóa' : 'Khóa, BANA không được thay đổi'}
               aria-label={item.adminLock ? `Mở khóa ${item.title}` : `Khóa ${item.title}`}>
               {item.adminLock ? <Lock size={14} /> : <LockOpen size={14} />}</GlassButton>}
-            {!past && !sleep && <GlassButton onClick={() => edit({ ...plan, activities: plan.activities.filter(entry => entry.id !== item.id) })}
+            {!past && !sleep && !item.completed && <GlassButton onClick={() => edit({ ...plan, activities: plan.activities.filter(entry => entry.id !== item.id) })}
               aria-label={`Xóa ${item.title}`}><Trash2 size={14} /></GlassButton>}
           </div>
           {open === item.id && <div className={styles.rowMore}>
@@ -203,8 +207,14 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
               <label>Nghỉ giữa hiệp (giây)<input type="number" min={0} max={900} value={item.detail?.restSeconds ?? ''} disabled={past}
                 onChange={event => updateDetail(item, { restSeconds: event.target.value ? Math.min(900, Math.max(0, Math.round(Number(event.target.value)))) : undefined })} /></label>
             </>}
+            {item.category === 'nutrition' && <>
+              <label>Thực đơn<textarea value={item.detail?.menu ?? ''} maxLength={300} disabled={past} onChange={event => updateDetail(item, { menu: event.target.value })} /></label>
+              <label>Năng lượng (kcal)<input type="number" min={1} max={5000} value={item.detail?.calories ?? ''} disabled={past}
+                onChange={event => updateDetail(item, { calories: event.target.value ? Number(event.target.value) : undefined })} /></label>
+              <label>Thành phần dinh dưỡng<input value={item.detail?.nutrients ?? ''} maxLength={220} disabled={past} onChange={event => updateDetail(item, { nutrients: event.target.value })} /></label>
+            </>}
             <label>Ghi chú cho thành viên<input value={item.detail?.note ?? ''} maxLength={300} disabled={past} onChange={event => updateDetail(item, { note: event.target.value })} /></label>
-            {!past && !sleep && <label>Chuyển sang ngày<select value="" onChange={event => move(item, event.target.value)}>
+            {!past && !sleep && !item.completed && <label>Chuyển sang ngày<select value="" onChange={event => move(item, event.target.value)}>
               <option value="">Giữ ngày này</option>
               {days.filter(value => value !== day && value >= today).map(value => <option key={value} value={value}>{formatDay(value)}</option>)}
             </select></label>}
@@ -212,7 +222,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
           </div>}
         </div>;
       })}
-      {!plan.activities.length && <p className={styles.empty}>Ngày này chưa có hoạt động.</p>}
+      {!plan.activities.some(item => item.category && item.origin !== 'member') && <p className={styles.empty}>Ngày này chưa có hoạt động chăm sóc.</p>}
     </div>
     {!past && <div className={styles.actions}>
       <GlassButton onClick={add}><Plus size={14} aria-hidden="true" />Thêm hoạt động</GlassButton>
@@ -221,13 +231,13 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
     <section className={styles.form} aria-label="Thói quen">
       <h3>Thói quen trong ngày</h3>
       {plan.habits.map(habit => <div key={habit.id} className={styles.actions}>
-        <input className={styles.input} value={habit.title} maxLength={100} disabled={past} aria-label="Tên thói quen"
+        <input className={styles.input} value={habit.title} maxLength={100} disabled={past || habit.completed} aria-label="Tên thói quen"
           onChange={event => edit({ ...plan, habits: plan.habits.map(entry => entry.id === habit.id ? { ...entry, title: event.target.value } : entry) })} />
-        <select className={styles.input} value={habit.category} disabled={past} aria-label="Nhóm thói quen"
+        <select className={styles.input} value={habit.category} disabled={past || habit.completed} aria-label="Nhóm thói quen"
           onChange={event => edit({ ...plan, habits: plan.habits.map(entry => entry.id === habit.id ? { ...entry, category: event.target.value as Category } : entry) })}>
           {categories.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
         </select>
-        {!past && <GlassButton onClick={() => edit({ ...plan, habits: plan.habits.filter(entry => entry.id !== habit.id) })} aria-label={`Bỏ ${habit.title}`}><Trash2 size={14} /></GlassButton>}
+        {!past && !habit.completed && <GlassButton onClick={() => edit({ ...plan, habits: plan.habits.filter(entry => entry.id !== habit.id) })} aria-label={`Bỏ ${habit.title}`}><Trash2 size={14} /></GlassButton>}
       </div>)}
       {!past && <div><GlassButton onClick={() => edit({ ...plan, habits: [...plan.habits, { id: `coach-${crypto.randomUUID().slice(0, 13)}`, title: 'Uống đủ nước', category: 'nutrition', completed: false }] })}>
         <Plus size={14} aria-hidden="true" />Thêm thói quen</GlassButton></div>}

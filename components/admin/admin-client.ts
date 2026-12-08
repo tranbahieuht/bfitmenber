@@ -20,3 +20,7 @@ export async function adminCall<T = Record<string, unknown>>(path: string, metho
 export function formatTime(at?: number) {
   return at ? new Date(at).toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '—';
 }
+
+export function formatJoinDate(at: number) {
+  return new Intl.DateTimeFormat('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh', dateStyle: 'short' }).format(at);
+}

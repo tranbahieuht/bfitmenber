@@ -18,12 +18,13 @@ export default async function MemberPage({ params }: { params: Promise<{ id: str
   if (!record) notFound();
   await logEvent({ memberId: id, actor: admin.email, source: 'ADMIN', event: 'access.member', outcome: 'info', summary: 'Mở hồ sơ thành viên.' });
   // Sequential reads keep the request within one pooled connection on small serverless pools.
-  const versions = await memberVersions(id);
+  const versions = record.state.support?.shareCare ? await memberVersions(id) : [];
   const photos = await sharedPhotos(record);
   const logs = await readLogs({ memberId: id, limit: 100 });
   const coaches = admin.role === 'owner' ? (await listAdmins()).filter(item => item.role === 'coach') : [];
   const assigned = admin.role === 'owner' ? await memberAssignments(id) : [];
-  return <MemberConsole admin={{ email: admin.email, role: admin.role }} initial={{ member: adminView(record), versions, photos }}
+  return <MemberConsole admin={{ email: admin.email, role: admin.role }} initial={{ member: adminView(record), versions, photos,
+    sharePhotos: Boolean(record.state.body?.profile?.sharePhotos) }}
     initialLogs={logs} today={localDay(lifeTimeZone(record.state.life))} coaches={coaches.map(item => ({ id: item.id, email: item.email, status: item.status }))}
     assigned={assigned} />;
 }

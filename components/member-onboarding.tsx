@@ -140,7 +140,11 @@ export function MemberOnboarding({ member, today, revision, onConfirm }: {
                 <label>Bữa tối<input name="dinner" type="time" defaultValue={profile.dinner} /></label>
               </div>
               <label>Sở thích hoặc giới hạn ăn uống (tùy chọn)<input name="meals" maxLength={220} defaultValue={profile.meals} /></label>
-              <label>Mục tiêu nước mỗi ngày (ml, tùy chọn)<input name="hydrationMl" type="number" min={1} max={10000} defaultValue={profile.hydrationMl} /></label>
+              <label htmlFor="hydrationMl"><span id="hydration-label">Mục tiêu uống nước mỗi ngày (ml, tùy chọn)</span>
+                <input id="hydrationMl" name="hydrationMl" type="number" min={1} max={10000} step={1} inputMode="numeric"
+                  placeholder="Ví dụ: 1500" defaultValue={profile.hydrationMl} aria-labelledby="hydration-label" aria-describedby="hydration-help" />
+                <small id="hydration-help">Nhập số mililít (ml). Ví dụ, nếu mục tiêu là 1,5 lít thì nhập 1500.</small>
+              </label>
             </>}
             {step === 3 && <>
               <div className="program-fields">

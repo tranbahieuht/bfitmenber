@@ -48,7 +48,7 @@ export function usePhotoTimeline(enabled = true) {
   };
 }
 
-function WeightChart({ points, target }: { points: { week: string; kg: number }[]; target?: number }) {
+export function WeightChart({ points, target }: { points: { week: string; kg: number }[]; target?: number }) {
   const [active, setActive] = useState<number>();
   const svg = useRef<SVGSVGElement>(null);
   if (points.length < 2) return <p className={styles.empty}>Cần ít nhất hai lần cân ở hai tuần khác nhau để vẽ xu hướng.</p>;
@@ -94,7 +94,7 @@ function WeightChart({ points, target }: { points: { week: string; kg: number }[
   </div>;
 }
 
-function Compare({ photos, onClose }: { photos: TimelinePhoto[]; onClose: () => void }) {
+export function Compare({ photos, onClose }: { photos: TimelinePhoto[]; onClose: () => void }) {
   const weeks = [...new Set(photos.map(photo => photo.week))].sort();
   const [angle, setAngle] = useState<PhotoAngle>('front');
   const [first, setFirst] = useState(weeks[0]);
@@ -111,7 +111,7 @@ function Compare({ photos, onClose }: { photos: TimelinePhoto[]; onClose: () => 
         <select aria-label={index ? 'Tuần sau' : 'Tuần trước'} value={week as string} onChange={event => (set as (value: string) => void)(event.target.value)}>
           {weeks.map(value => <option key={value} value={value}>{formatWeek(value)}</option>)}
         </select>
-        <div className={styles.frame}>{photo ? <img src={photo.url} alt={`${photoLabels[angle]} tuần ${formatWeek(photo.week)}`} />
+        <div className={styles.frame}>{photo ? <img src={photo.url} alt={`${photoLabels[angle]} tuần ${formatWeek(photo.week)}`} referrerPolicy="no-referrer" />
           : <p className={styles.empty}>Tuần này chưa có ảnh {photoLabels[angle].toLowerCase()}.</p>}</div>
       </figure>;
     })}</div>

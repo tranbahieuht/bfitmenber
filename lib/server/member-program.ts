@@ -34,8 +34,8 @@ export function manualEditsAllowed(current: MemberState, incoming: MemberState, 
           current.life?.deferred?.some(move => !move.undone && move.sourceDay === day && move.before.id === item.id))) return false;
       if (item.locked && (!next || !sameSchedule(item, next) || next.skipped !== item.skipped)) return false;
       // Coach locks and coaching details can only be changed by an authorised admin.
-      if ((item.adminLock || item.detail) && (!next || stable(next.adminLock) !== stable(item.adminLock) ||
-        stable(next.detail) !== stable(item.detail) || next.locked !== item.locked)) return false;
+      if (stable(next?.adminLock) !== stable(item.adminLock) || stable(next?.detail) !== stable(item.detail) ||
+        item.adminLock && next?.locked !== item.locked) return false;
     }
     const protection = [...protectedSlots(current.protectedTime), ...protectedSlots(incoming.protectedTime),
       ...nextDayRestCarry({ ...current, days: incoming.days }, day)];

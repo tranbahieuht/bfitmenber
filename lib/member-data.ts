@@ -4,6 +4,7 @@ import type { ProgramWeek } from './onboarding';
 import type { LifeState } from './life-data';
 import type { BodyState } from './body';
 import type { CoachState } from './coach';
+import type { MemberSupport } from './member-support';
 
 export type Autonomy = 'manual' | 'assisted' | 'adaptive';
 export type CheckIn = 'busy' | 'balanced' | 'tired';
@@ -59,6 +60,7 @@ export interface MemberState {
   body?: BodyState;
   // Admin governance: operating mode, locks and BANA drafts waiting for review.
   coach?: CoachState;
+  support?: MemberSupport;
   // Server-issued, account-scoped capability for a single proposal decision.
   issued?: Record<string, ScheduleProposal>;
 }

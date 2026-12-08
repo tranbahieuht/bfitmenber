@@ -7,6 +7,7 @@ import { changeEmail } from '../lib/body-client';
 import type { LifeProfile } from '../lib/life-data';
 import type { MemberState } from '../lib/member-data';
 import { logoutMember, memberCommand, refreshAccount } from '../lib/member-store';
+import { profileFieldLabels, type ProfileFields } from '../lib/member-support';
 import { blankProfile } from '../lib/onboarding';
 import { GlassButton, GlassSurface } from './glass';
 import { usePhotoTimeline } from './body-progress';
@@ -149,6 +150,7 @@ export function AccountProfile({ member, email, today }: { member: MemberState; 
       </div>
     </form>
 
+    <CareSharing member={member} />
     <GlassSurface className={styles.card} aria-labelledby="email-title">
       <h3 id="email-title">Email đăng nhập</h3>
       <form className={styles.inline} onSubmit={saveEmail}>
@@ -159,4 +161,44 @@ export function AccountProfile({ member, email, today }: { member: MemberState; 
       {emailStatus && <p role={emailStatus.failed ? 'alert' : 'status'} className={emailStatus.failed ? 'form-error' : styles.saved}>{emailStatus.text}</p>}
     </GlassSurface>
   </div>;
+}
+
+function CareSharing({ member }: { member: MemberState }) {
+  const [pending, setPending] = useState(false);
+  const [sharing, setSharing] = useState<boolean>();
+  const support = member.support;
+  const proposal = support?.profileChange;
+  useEffect(() => { void refreshAccount(); }, []);
+  async function submit(payload: object) {
+    setPending(true);
+    try { await memberCommand(payload); }
+    finally { setPending(false); }
+  }
+  return <GlassSurface className={styles.card} aria-labelledby="care-sharing">
+    <h3 id="care-sharing">Chia sẻ với đội ngũ chăm sóc</h3>
+    <label className={styles.consent}><input type="checkbox" checked={sharing ?? Boolean(support?.shareCare)} disabled={pending}
+      onChange={async event => {
+        const share = event.target.checked;
+        setSharing(share);
+        try { await submit({ action: 'support.consent', share }); }
+        finally { setSharing(undefined); }
+      }} />
+      <span>Cho phép đội ngũ phụ trách xem hồ sơ sức khỏe, lịch trình, tiến trình và hỗ trợ chỉnh chương trình. Tắt quyền này sẽ dừng chế độ quản lý của người phụ trách. Quyền xem ảnh được quản lý riêng.</span>
+    </label>
+    {proposal && <div>
+      <h4>Đề xuất cập nhật hồ sơ</h4>
+      <p>{proposal.reason}</p>
+      <ul>{(Object.keys(proposal.fields) as (keyof ProfileFields)[]).map(key => <li key={key}>
+        {profileFieldLabels[key]} · {proposal.before[key] || 'Chưa cập nhật'} → {proposal.fields[key] || 'Xóa nội dung'}
+      </li>)}</ul>
+      <div className={styles.inline}>
+        <GlassButton disabled={pending} onClick={() => submit({ action: 'support.decide', id: proposal.id, accept: true })}>Xác nhận cập nhật</GlassButton>
+        <GlassButton disabled={pending} onClick={() => submit({ action: 'support.decide', id: proposal.id, accept: false })}>Từ chối</GlassButton>
+      </div>
+    </div>}
+    {Boolean(support?.notes?.length) && <details open>
+      <summary>Hướng dẫn từ BFit</summary>
+      {support?.notes?.map(note => <article key={note.id}><small>{new Date(note.at).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</small><p>{note.text}</p></article>)}
+    </details>}
+  </GlassSurface>;
 }

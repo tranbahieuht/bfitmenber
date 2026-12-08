@@ -9,7 +9,7 @@ export default async function Programs() {
   const admin = await requireAdmin();
   const data = await dashboard(admin);
   const supervised = data.members.filter(member => member.summary.supervised);
-  const missing = data.members.filter(member => member.summary.onboarded && !member.summary.hasProgram);
+  const missing = data.members.filter(member => member.summary.shareCare && member.summary.onboarded && !member.summary.hasProgram);
   return <>
     <Title title="Chương trình" detail="Duyệt đề xuất BANA, theo dõi chế độ vận hành và các lịch đang được điều chỉnh. Chỉnh chi tiết trong hồ sơ từng thành viên." />
     <Panel title={`Chờ duyệt (${data.review.length})`}>
@@ -26,7 +26,7 @@ export default async function Programs() {
     </Panel>
     <Panel title={`Chưa có chương trình tuần này (${missing.length})`}>
       {missing.length ? <ul className={styles.list}>{missing.map(row => <li key={row.id}>
-        <MemberLink id={row.id} name={row.summary.name} email={row.email} /><small>Mở tab BANA để tạo bản xem trước</small>
+        <MemberLink id={row.id} name={row.summary.name} email={row.email} /><small>Mở Chương trình để tạo bản xem trước</small>
       </li>)}</ul> : <p className={styles.empty}>Mọi thành viên đã thiết lập đều có chương trình tuần này.</p>}
     </Panel>
   </>;

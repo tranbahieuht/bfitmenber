@@ -239,6 +239,39 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     assert.equal(rowB.status, 'invited');
     assert(!JSON.stringify(list).includes('verifier') && !JSON.stringify(list).includes('salt'), 'admins never receive password material');
 
+    // A username-only account can also sign in immediately with an initial password.
+    const directUsername = 'member-with-password';
+    const directInput = { username: directUsername, name: 'Thành viên đăng nhập ngay', password: memberPassword };
+    const invalid = await ownerContext.request.post(site + '/api/admin/members', { headers, data: { ...directInput, password: 'short' } });
+    assert.equal(invalid.status(), 400);
+    await ownerPage.getByRole('button', { name: 'Tạo thành viên' }).click();
+    await ownerPage.getByLabel('Tên đăng nhập', { exact: true }).fill(directUsername);
+    await ownerPage.getByLabel('Tên hiển thị').fill(directInput.name);
+    await ownerPage.getByLabel('Cách kích hoạt').selectOption('password');
+    const initialPassword = ownerPage.getByLabel('Mật khẩu ban đầu', { exact: true });
+    assert.equal(await initialPassword.getAttribute('type'), 'password');
+    await initialPassword.fill(memberPassword);
+    const directResponse = ownerPage.waitForResponse(response => response.url() === site + '/api/admin/members' && response.request().method() === 'POST');
+    await ownerPage.getByRole('button', { name: 'Tạo tài khoản', exact: true }).click();
+    const directCreated = await directResponse;
+    assert.equal(directCreated.status(), 201);
+    const direct = await directCreated.json();
+    assert.deepEqual(direct, { id: direct.id, status: 'active' });
+    await ownerPage.getByText('Thành viên có thể đăng nhập ngay.', { exact: true }).waitFor();
+    await ownerPage.getByRole('row').filter({ hasText: directUsername }).getByText('Đang hoạt động', { exact: true }).waitFor();
+    assert.equal(mail.length, 1);
+    assert.equal((await ownerContext.request.post(site + '/api/admin/members', { headers, data: directInput })).status(), 409);
+    const directMember = await context();
+    const directPage = await directMember.newPage();
+    await directPage.goto(site + '/#tai-khoan');
+    await directPage.getByLabel('Tên đăng nhập hoặc email').fill(directUsername);
+    await directPage.getByLabel(/Mật khẩu/).fill(memberPassword);
+    await directPage.getByRole('button', { name: 'Đăng nhập', exact: true }).click();
+    await directPage.waitForURL('**/#bat-dau');
+    assert.equal((await account(directMember.request))?.id, direct.id);
+    assert.equal((await directMember.request.get(site + '/api/admin/members')).status(), 401);
+    await directMember.close();
+
     // §11 Member activation and sign-in.
     assert.equal((await memberB.request.post(site + '/api/session', { headers, data: { action: 'login', email: invited, password: memberPassword } })).status(), 401);
     const pageB = await memberB.newPage();
@@ -274,6 +307,18 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     b = (await account(memberB.request))!;
     assert.equal(b.state.body?.profile?.targetKg, 66);
     assert.equal(b.state.body?.profile?.birthDate, '1994-05-01');
+    const privateDetail = await detail(b.id);
+    assert.equal(privateDetail.member.state.profile, undefined);
+    assert.equal(privateDetail.member.state.body, undefined);
+    assert.deepEqual(privateDetail.member.state.days, {});
+    assert.deepEqual(privateDetail.versions, []);
+    assert.equal((await adminPatch(b.id, { action: 'mode', expectedRevision: b.revision, mode: 'MANUAL' })).status(), 403);
+    await Promise.all([
+      pageB.waitForResponse(response => response.url().endsWith('/api/member') && response.request().method() === 'PATCH' && response.ok()),
+      pageB.getByRole('checkbox', { name: /Cho phép đội ngũ phụ trách xem hồ sơ sức khỏe/ }).click(),
+    ]);
+    b = (await account(memberB.request))!;
+    assert.equal(b.state.support?.shareCare, true);
     await noHorizontalOverflow(pageB);
 
     // §3 Weekly progress: weight, photo, energy and note in one update.
@@ -311,6 +356,10 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     const synced = (await (await ownerContext.request.get(site + '/api/admin/members')).json()).members.find((row: { id: string }) => row.id === b!.id);
     assert.equal(synced.summary.currentKg, 69.8);
     assert.equal(synced.summary.checkInWeek, week);
+    assert.equal(synced.summary.heightCm, 170);
+    assert(synced.summary.age >= 30);
+    assert.equal(synced.summary.goal, profile.goal);
+    assert(synced.summary.lastActive > 0);
 
     // §3 Photo history: a previous week stays untouched when this week's photo is replaced.
     const timeline = async (http: APIRequestContext) => (await (await http.get(site + '/api/body')).json()).photos as { id: string; week: string; angle: string; url: string }[];
@@ -364,12 +413,60 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     // §4 Member detail page with tabs.
     await ownerPage.goto(`${site}/admin/members/${b.id}`);
     await ownerPage.getByRole('heading', { name: 'Thành viên B' }).waitFor();
-    for (const tab of ['Tổng quan', 'Cơ thể', 'Lịch trình', 'Chương trình', 'Tiến trình', 'BANA', 'Hoạt động']) await ownerPage.getByRole('tab', { name: tab }).waitFor();
-    await ownerPage.getByRole('tab', { name: 'Cơ thể' }).click();
-    await ownerPage.getByText('69.8 kg').first().waitFor();
-    await ownerPage.locator('img[alt^="Mặt trước"]').first().waitFor();
+    assert.deepEqual(await ownerPage.getByRole('tab').allTextContents(), ['Tổng quan', 'Lịch trình', 'Chương trình', 'Tiến trình', 'Hồ sơ cá nhân']);
     await ownerPage.getByRole('tab', { name: 'Tiến trình' }).click();
+    await ownerPage.locator('img[alt^="Mặt trước"]').first().waitFor();
     await ownerPage.getByText('Nhiều việc cuối tháng').waitFor();
+    await ownerPage.getByRole('button', { name: 'So sánh ảnh theo tuần' }).click();
+    await ownerPage.getByRole('region', { name: 'So sánh', exact: true }).waitFor();
+    await ownerPage.getByRole('button', { name: 'Đóng so sánh' }).click();
+    await ownerPage.getByRole('tab', { name: 'Hồ sơ cá nhân' }).click();
+    await ownerPage.getByText('69.8 kg', { exact: true }).waitFor();
+    await ownerPage.getByText('70.5 kg', { exact: true }).waitFor();
+    await ownerPage.getByLabel('Nghề nghiệp').fill('Điều phối dự án');
+    await ownerPage.getByLabel('Lý do đề xuất').fill('Cập nhật theo trao đổi với thành viên');
+    await ownerPage.getByRole('button', { name: 'Gửi đề xuất' }).click();
+    await ownerPage.getByText('Đã gửi đề xuất để thành viên xác nhận.').waitFor();
+    b = (await account(memberB.request))!;
+    assert.notEqual(b.state.life?.profile?.occupation, 'Điều phối dự án');
+    assert.equal(b.state.support?.profileChange?.fields.occupation, 'Điều phối dự án');
+    await pageB.goto(site + '/#cai-dat?muc=ho-so');
+    await pageB.getByRole('button', { name: 'Xác nhận cập nhật' }).click();
+    await pageB.getByRole('button', { name: 'Xác nhận cập nhật' }).waitFor({ state: 'hidden' });
+    b = (await account(memberB.request))!;
+    assert.equal(b.state.life?.profile?.occupation, 'Điều phối dự án');
+    await ownerPage.reload();
+    await ownerPage.getByRole('tab', { name: 'Tiến trình' }).click();
+    await ownerPage.getByLabel('Hướng dẫn gửi thành viên').fill('Giữ nhịp tập nhẹ trong tuần này.');
+    await ownerPage.getByRole('button', { name: 'Gửi hướng dẫn' }).click();
+    await ownerPage.getByText('Đã gửi hướng dẫn đến hồ sơ của thành viên.').waitFor();
+    await pageB.reload();
+    await pageB.getByText('Giữ nhịp tập nhẹ trong tuần này.', { exact: true }).waitFor();
+    const workDay = shiftDay(today, 1);
+    await pageB.goto(`${site}/#lich-trinh?ngay=${workDay}`);
+    await pageB.getByLabel('Công việc', { exact: true }).fill('Họp với khách hàng');
+    await pageB.getByLabel('Từ giờ').fill('10:00');
+    await pageB.getByLabel('Đến giờ').fill('11:00');
+    const [work] = await Promise.all([
+      pageB.waitForResponse(response => response.url() === site + '/api/member' && response.request().method() === 'PATCH'),
+      pageB.getByRole('button', { name: 'Lưu và xếp lịch' }).click(),
+    ]);
+    assert.equal(work.status(), 200, await work.text());
+    await ownerPage.reload();
+    await ownerPage.getByRole('tab', { name: 'Lịch trình' }).click();
+    await ownerPage.getByLabel('Ngày hiển thị').fill(workDay);
+    await ownerPage.getByText('Họp với khách hàng', { exact: true }).waitFor();
+    await ownerPage.getByRole('button', { name: 'Theo tuần', exact: true }).click();
+    await ownerPage.getByText('Họp với khách hàng', { exact: true }).waitFor();
+    await ownerPage.getByRole('tab', { name: 'Chương trình' }).click();
+    for (const pillar of ['Dinh dưỡng', 'Vận động', 'Tinh thần', 'Phục hồi']) {
+      await ownerPage.getByRole('heading', { name: pillar, exact: true }).waitFor();
+    }
+    const workDetail = (await detail(b.id)).member;
+    const workPlan = planFor(workDetail.state, workDay);
+    const personalEdit = await adminPatch(b.id, { action: 'program.save', expectedRevision: workDetail.revision, reason: 'Kiểm tra quyền sửa việc riêng',
+      days: { [workDay]: { ...workPlan, activities: workPlan.activities.map(item => item.title === 'Họp với khách hàng' ? { ...item, title: 'Việc đã bị sửa' } : item) } } });
+    assert.equal(personalEdit.status(), 422);
     const accessLogs = await (await ownerContext.request.get(`${site}/api/admin/logs?member=${b.id}`)).json();
     assert(accessLogs.logs.some((row: { event: string }) => row.event === 'access.member'));
     assert(accessLogs.logs.some((row: { event: string }) => row.event === 'access.photo'));
@@ -384,8 +481,10 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     assert.equal(unsafe.status(), 422);
     assert((await unsafe.json()).details.some((text: string) => text.includes('ngủ')));
     const edited: Activity = { ...target, title: `${target.title} cùng HLV`, detail: { note: 'Giữ nhịp thở đều', ...(target.category === 'movement' ? { sets: 3, reps: '10', intensity: 'light' } : {}) } };
+    const meal = todayPlan.activities.find(item => item.category === 'nutrition' && item.id !== target.id)!;
+    const menu = { menu: 'Cơm gạo lứt, cá hấp, rau luộc', calories: 540, nutrients: 'Đạm 28 g' };
     const saved = await adminPatch(b.id, { action: 'program.save', expectedRevision: state.revision, reason: 'Điều chỉnh theo phản hồi tuần',
-      days: { [today]: { ...todayPlan, activities: todayPlan.activities.map(item => item.id === target.id ? edited : item) } } });
+      days: { [today]: { ...todayPlan, activities: todayPlan.activities.map(item => item.id === target.id ? edited : item.id === meal.id ? { ...item, detail: menu } : item) } } });
     assert.equal(saved.status(), 200, await saved.text());
     const afterSave = await saved.json();
     assert(afterSave.versions.some((version: { source: string }) => version.source === 'BANA'), 'initial programme was also versioned');
@@ -393,6 +492,8 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     b = (await account(memberB.request))!;
     const received = planFor(b.state, today).activities.find(item => item.id === target.id)!;
     assert.equal(received.detail?.note, 'Giữ nhịp thở đều', 'member receives the admin change');
+    assert.deepEqual(planFor(b.state, today).activities.find(item => item.id === meal.id)?.detail, menu);
+    assert(received.adminLock, 'a saved intervention is protected immediately');
     assert.equal(b.state.coach?.mode, 'HYBRID', 'supervised members default to HYBRID');
 
     // §8 Concurrency: an admin save based on an older revision never overwrites a newer member/BANA change.
@@ -445,6 +546,9 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     assert(Object.keys(pending.days).every(day => planFor(b!.state, day).activities.length > 0), 'approved proposal reaches the member');
 
     // §7 A BANA failure keeps the last valid schedule: a member without data gets no empty programme.
+    const accountBefore = (await account(memberA.request))!;
+    const careA = await memberA.request.patch(site + '/api/member', { headers, data: { action: 'support.consent', share: true, accountId: accountA.id, revision: accountBefore.revision } });
+    assert.equal(careA.status(), 200, await careA.text());
     const detailA = await detail(accountA.id);
     const failed = await adminPatch(accountA.id, { action: 'bana.regenerate', expectedRevision: detailA.member.revision, week: mondayOf(today) });
     assert.equal(failed.status(), 422);
@@ -501,6 +605,29 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
       await mobileAdmin.getByRole('heading', { level: 1 }).waitFor();
       await noHorizontalOverflow(mobileAdmin);
     }
+    for (const width of [390, 768]) {
+      await mobileAdmin.setViewportSize({ width, height: 844 });
+      await mobileAdmin.goto(`${site}/admin/members/${b.id}`);
+      for (const tab of ['Lịch trình', 'Chương trình', 'Tiến trình', 'Hồ sơ cá nhân']) {
+        await mobileAdmin.getByRole('tab', { name: tab, exact: true }).click();
+        await noHorizontalOverflow(mobileAdmin);
+      }
+    }
+
+    const revoked = await memberB.request.patch(site + '/api/member', { headers, data: { action: 'support.consent', share: false, accountId: b.id, revision: b.revision } });
+    assert.equal(revoked.status(), 200, await revoked.text());
+    const privateAgain = await detail(b.id, coachContext.request);
+    assert.equal(privateAgain.member.state.profile, undefined);
+    assert.deepEqual(privateAgain.versions, []);
+    assert.equal(privateAgain.photos.length, 2, 'photo permission is separate from care permission');
+    assert.equal((await adminPatch(b.id, { action: 'support.note', expectedRevision: privateAgain.member.revision, text: 'Ghi chú sau khi rút quyền' }, coachContext.request)).status(), 403);
+    b = (await account(memberB.request))!;
+    assert.equal(b.state.coach?.mode, 'HYBRID');
+    assert.equal(planFor(b.state, today).activities.find(item => item.id === target.id)?.title, target.title);
+    const stopPhotos = await memberB.request.patch(site + '/api/member', { headers, data: { action: 'profile', accountId: b.id, revision: b.revision,
+      profile: b.state.profile, body: { ...b.state.body?.profile, startingAt: undefined, photoConsentAt: undefined, sharePhotos: false } } });
+    assert.equal(stopPhotos.status(), 200, await stopPhotos.text());
+    assert.equal((await coachContext.request.get(site + privateAgain.photos[0].url)).status(), 404, 'revocation invalidates previously issued admin photo access');
 
     // §4 Admin sign-out ends the session on the server.
     await ownerPage.goto(site + '/admin');

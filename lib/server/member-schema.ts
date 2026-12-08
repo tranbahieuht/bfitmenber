@@ -11,6 +11,7 @@ export const activityDetailSchema = z.strictObject({
   exercise: z.string().trim().max(80).optional(), sets: z.number().int().min(1).max(20).optional(),
   reps: z.string().trim().max(20).optional(), intensity: z.enum(intensities).optional(),
   restSeconds: z.number().int().min(0).max(900).optional(), note: z.string().trim().max(300).optional(),
+  menu: z.string().trim().max(300).optional(), calories: z.number().int().min(1).max(5000).optional(), nutrients: z.string().trim().max(220).optional(),
 });
 export const activity = z.object({
   id, title: z.string().min(1).max(100), icon: z.enum(['sunrise', 'laptop', 'lunch', 'movement', 'dinner', 'moon', 'meeting', 'event', 'work']),

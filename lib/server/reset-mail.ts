@@ -35,7 +35,9 @@ export async function sendResetMail(config: NonNullable<ReturnType<typeof resetM
       }),
     });
     if (!delivered.ok) console.error('BFit password reset email was rejected by the delivery provider.');
+    return delivered.ok;
   } catch {
     console.error('BFit password reset email could not be delivered.');
+    return false;
   }
 }

@@ -4,6 +4,7 @@ export const defaultTimeZone = 'Asia/Ho_Chi_Minh';
 
 export const foodRestrictions = ['peanut', 'tree-nut', 'soy', 'milk', 'egg', 'wheat', 'fish', 'shellfish', 'sesame', 'beef', 'pork', 'chicken'] as const;
 export type FoodRestriction = typeof foodRestrictions[number];
+export const lifeGoalLabels = { maintain: 'Duy trì', strength: 'Tăng sức mạnh', fitness: 'Cải thiện thể lực', energy: 'Tăng năng lượng' };
 export const foodLabels: Record<FoodRestriction, string> = {
   peanut: 'Đậu phộng', 'tree-nut': 'Hạt cây', soy: 'Đậu nành', milk: 'Sữa', egg: 'Trứng', wheat: 'Lúa mì',
   fish: 'Cá', shellfish: 'Hải sản có vỏ', sesame: 'Mè', beef: 'Bò', pork: 'Heo', chicken: 'Gà',
