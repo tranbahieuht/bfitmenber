@@ -22,7 +22,7 @@ import {
 import { BanaChat } from './bana-chat';
 import type { OrbPhase } from './bana-orb';
 import { GlassButton } from './glass';
-import { Avatar, GlassSidebar, navigation } from './glass-sidebar';
+import { AccountMenu, GlassSidebar, navigation } from './glass-sidebar';
 import { useGlassPointer } from './member-motion';
 import { NextActivity } from './next-activity';
 import { PlanProgress } from './plan-progress';
@@ -31,7 +31,6 @@ const loading = () => <div className="loading-panel glass-surface" role="status"
   <span className="sr-only">Đang tải nội dung</span><i /><i /><i />
 </div>;
 const MemberCalendar = dynamic(() => import('./member-calendar').then(module => module.MemberCalendar), { loading });
-const MemberDetails = dynamic(() => import('./member-details').then(module => module.MemberDetails), { loading });
 const MemberSettings = dynamic(() => import('./member-details').then(module => module.MemberSettings), { loading });
 const MemberEntry = dynamic(() => import('./member-entry').then(module => module.MemberEntry), { loading });
 const MemberOnboarding = dynamic(() => import('./member-onboarding').then(module => module.MemberOnboarding), { loading });
@@ -80,7 +79,7 @@ type ChatRequest = { day: string; thread: string; owner?: string; thinking: bool
 export function MemberLayout() {
   const route = useSyncExternalStore(subscribePath, currentRoute, () => '');
   const [slug, params] = route.split('?');
-  const view = navigation.find(item => item.id === slug)?.id ?? 'hom-nay';
+  const view = slug === 'cai-dat' ? slug : navigation.find(item => item.id === slug)?.id ?? 'hom-nay';
   const member = useMember();
   const account = useAccount();
   const online = useOnline();
@@ -92,6 +91,9 @@ export function MemberLayout() {
   const [isTomorrow, setIsTomorrow] = useState(false);
   const datedView = view === 'lich-trinh' || view === 'bana';
   const routeParams = new URLSearchParams(params);
+  const requestedSection = routeParams.get('muc');
+  const settingsSection = requestedSection === 'ho-so' || requestedSection === 'bana' || requestedSection === 'ho-tro'
+    ? requestedSection : 'chung';
   const optimizeDay = routeParams.get('xep') === '1';
   const programDay = routeParams.get('ngay');
   const requestedDay = datedView ? routeParams.get('ngay') : null;
@@ -111,7 +113,8 @@ export function MemberLayout() {
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const content = useRef<HTMLElement>(null);
   const shell = useRef<HTMLDivElement>(null);
-  const page = !account || slug === 'tai-khoan' ? 'tai-khoan' : slug === 'bat-dau' ? slug : view;
+  const resetPage = slug === 'dat-lai-mat-khau';
+  const page = !account || slug === 'tai-khoan' || resetPage ? 'tai-khoan' : slug === 'bat-dau' ? slug : view;
   useGlassPointer(shell);
 
   useEffect(() => {
@@ -130,6 +133,15 @@ export function MemberLayout() {
       clearTimeout(noticeTimer.current);
     };
   }, []);
+
+  const signedIn = Boolean(account);
+  useEffect(() => {
+    if (!signedIn || !online) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !request.current) void refreshAccount();
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [signedIn, online]);
 
   const remindersEnabled = Boolean(account && member.life?.noticePreferences?.enabled);
   useEffect(() => {
@@ -244,7 +256,9 @@ export function MemberLayout() {
       }
       const replacement = action === 'lock' ? { ...item, locked: !item.locked } : { ...item, skipped: !item.skipped };
       notice = action === 'lock' ? (replacement.locked ? 'Đã khóa hoạt động.' : 'Đã mở khóa hoạt động.') : (replacement.skipped ? 'Đã ghi nhận bỏ qua hôm nay.' : 'Đã khôi phục hoạt động.');
-      return { ...previous, days: { ...previous.days, [day]: { ...current, activities: current.activities.map(activity => activity.id === id ? replacement : activity) } } };
+      const observed = action === 'skip' && item.category ? [...new Set([...current.observed ?? [], item.category])] : current.observed;
+      return { ...previous, days: { ...previous.days, [day]: { ...current, observed,
+        activities: current.activities.map(activity => activity.id === id ? replacement : activity) } } };
     });
     if (saved && notice) announce(notice);
   }
@@ -358,8 +372,7 @@ export function MemberLayout() {
     else if (result) announce('Đã lưu phản hồi.');
   }
 
-  const planOn = (date: string) => planFor(member, date, today);
-  const next = nextActivity(planOn(today).activities, today, today, minute);
+  const next = nextActivity(planFor(member, today).activities, today, today, minute);
   const pendingHere = Boolean(pending && pending.day === day && pending.thread === thread && pending.owner === account?.id);
   const phase = pendingHere && pending?.thinking ? 'thinking' : activity?.day === day ? activity.phase : 'idle';
   const changed = activity?.day === day ? activity.ids : emptyChanges;
@@ -375,12 +388,17 @@ export function MemberLayout() {
   const checkIn = member.checkIns?.[day];
   const quickPrompt = checkIn === 'tired' ? 'Hôm nay tôi hơi mệt, hãy giúp tôi xem lại lịch.' : checkIn === 'busy' ? 'Lịch tiếp theo của mình là gì?' : undefined;
   const notices = member.life?.notices?.slice(0, 5) ?? [];
+  const schedules = new Map(member.history?.map(({ proposal }) => [proposal.id, proposal]));
+  const taskSchedules = Object.fromEntries(Object.entries(member.life?.taskSchedules ?? {}).flatMap(([id, schedule]) => {
+    const draft = schedules.get(schedule);
+    return draft ? [[id, draft] as const] : [];
+  }));
   const availability = view === 'lich-trinh' && day >= today && Boolean(today)
     ? freeSlots([...plan.activities, ...unavailableSlots(member, day, today)], day === today ? minute : 0)
       .filter(([from, to]) => to - from >= 15).slice(0, 5) : [];
   const chat = (standalone: boolean) => <BanaChat key={`${account?.id ?? 'guest'}:${day}:${standalone ? promptId ?? '' : ''}`} phase={phase}
     entries={entries} decisions={member.decisions} apiConnected={account?.banaMode === 'adapter' && Boolean(member.profile?.shareAiContext)}
-    savedTaskDrafts={member.life?.acceptedTaskDrafts} onSaveTasks={account ? async id => {
+    savedTaskDrafts={member.life?.acceptedTaskDrafts} taskSchedules={taskSchedules} onSaveTasks={account ? async id => {
       const result = await lifeCommand({ type: 'task.import', draftId: id });
       if (result?.issue) announce(result.issue);
       else if (result) announce('Đã lưu vào danh sách việc cần xếp.');
@@ -412,7 +430,7 @@ export function MemberLayout() {
                 <GlassButton className="notification-button" aria-label="Thông báo" aria-expanded={notification} onClick={() => setNotification(!notification)}>
                   <Bell size={20} strokeWidth={1.65} />{(next || notices.some(item => !item.seen)) && <i />}
                 </GlassButton>
-                {account ? <a href="#cai-dat" className="top-profile" aria-label="Cài đặt hồ sơ" onClick={() => setNotification(false)}><Avatar /></a>
+                {account ? <AccountMenu name={member.name} compact onOpen={() => setNotification(false)} />
                   : <a href="#tai-khoan" className="top-account glass-button" onClick={() => setNotification(false)}>Đăng nhập</a>}
                 {notification && (
                   <section className="glass-popover notification-popover" aria-labelledby="notification-title">
@@ -429,15 +447,15 @@ export function MemberLayout() {
             <main ref={content} id="noi-dung" tabIndex={-1} className="page-content" data-page={page}>
               {!online && <p className="connection-banner" role="status">{account ? 'Bạn đang ngoại tuyến. Bạn có thể xem lịch đã tải và lưu thay đổi khi kết nối lại.' : 'Bạn đang ngoại tuyến. Hãy kết nối để đăng nhập.'}</p>}
               {syncError && <div className="connection-banner" role="alert"><span>{syncError}</span><GlassButton onClick={() => reportMemberError('')}>Đóng</GlassButton></div>}
-              {slug === 'tai-khoan' || !account ? <MemberEntry account={account} /> : slug === 'bat-dau' ? (
+              {slug === 'tai-khoan' || resetPage || !account ? <MemberEntry account={account} resetToken={resetPage ? routeParams.get('ma') ?? '' : undefined} /> : slug === 'bat-dau' ? (
                 account && <MemberOnboarding key={account.id} member={member} revision={account.revision} today={today} onConfirm={saveProfile} />
               ) : view === 'hom-nay' ? (
                 <>
                   {account && !Object.keys(member.weeks ?? {}).length && <a href="#bat-dau" className="connection-banner">Cùng BANA thiết lập kế hoạch tuần <span aria-hidden="true">→</span></a>}
                   <div className="today-grid">
-                    {chat(false)}
                     <NextActivity activities={plan.activities} day={day} today={today} tomorrow={tomorrow} changed={changed} minute={minute}
                       onDay={selected => setIsTomorrow(selected === tomorrow)} onToggle={toggleTask} />
+                    {chat(false)}
                   </div>
                   <PlanProgress plan={plan} baseline={dailyProgramBaseline(member, day)} isToday={!isTomorrow} />
                   {account && today && <LifeCheckIn key={account.id} member={member} today={today} />}
@@ -461,18 +479,20 @@ export function MemberLayout() {
                     onConfirm={startProgram} onToggle={toggleTaskOn}
                     onCheckIn={value => updateMember(previous => ({ ...previous, checkIns: { ...previous.checkIns, [today]: value } }))} /> : loading())}
                   {(view === 'tien-do' || view === 'cai-dat') && (
-                    <h1 className="page-title">{navigation.find(item => item.id === view)?.title}</h1>
+                    <h1 className="page-title">{view === 'cai-dat' ? 'Cài đặt' : 'Hành trình'}</h1>
                   )}
-                  {view === 'tien-do' && <><PlanProgress plan={plan} baseline={dailyProgramBaseline(member, day)} full />
-                    {account && <CoachPreparation key={account.id} draft={member.coachDraft}
-                      onSave={coachDraft => updateMember(previous => ({ ...previous, coachDraft }))} />}
-                    {today && <ProgressTrends today={today} planOn={planOn} baselineOn={date => dailyProgramBaseline(member, date)} note={member.reflections?.[today]} onNote={async note => {
-                      const saved = await updateMember(previous => ({ ...previous, reflections: { ...previous.reflections, [today]: note } }));
-                      if (saved) announce('Đã lưu ghi nhận.');
-                      return saved;
-                    }} />}
-                    <MemberDetails plan={plan} baseline={dailyProgramBaseline(member, day)} onToggle={toggleTask} /></>}
-                  {view === 'cai-dat' && <><MemberSettings name={member.name} mode={autonomyOf(member)} protectedTime={member.protectedTime} accountEmail={account?.email}
+                  {view === 'tien-do' && today && <ProgressTrends key={account.id} today={today} member={member} />}
+                  {view === 'cai-dat' && <>
+                    <nav className="account-sections" aria-label="Các mục cài đặt">
+                      {([{ id: 'ho-so', title: 'Hồ sơ' }, { id: 'bana', title: 'BANA' }, { id: 'chung', title: 'Chung' }, { id: 'ho-tro', title: 'Hỗ trợ' }] as const)
+                        .map(section => <a key={section.id} href={`#cai-dat?muc=${section.id}`} aria-current={settingsSection === section.id ? 'page' : undefined}>{section.title}</a>)}
+                    </nav>
+                    {settingsSection === 'ho-tro' ? <section className="account-support" aria-label="Trợ giúp và hỗ trợ">
+                      <a className="glass-button" href="#bana">Hỏi BANA</a>
+                      <CoachPreparation key={account.id} draft={member.coachDraft}
+                        onSave={coachDraft => updateMember(previous => ({ ...previous, coachDraft }))} />
+                    </section> : <>
+                    <MemberSettings section={settingsSection} name={member.name} mode={autonomyOf(member)} protectedTime={member.protectedTime} accountEmail={account.email}
                     onName={async name => {
                       const saved = await updateMember(previous => ({ ...previous, name }));
                       if (saved) announce('Đã lưu tên hiển thị.');
@@ -484,7 +504,8 @@ export function MemberLayout() {
                       if (saved) announce('Đã lưu khung giờ được bảo vệ.');
                       return saved;
                     }} onExport={exportData} />
-                    {account && <LifeSettings key={account.id} member={member} />}
+                    <LifeSettings key={`${account.id}:${settingsSection}`} member={member} section={settingsSection} />
+                    </>}
                   </>}
                 </div>
               )}

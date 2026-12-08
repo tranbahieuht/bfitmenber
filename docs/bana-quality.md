@@ -1,5 +1,32 @@
 # BANA Beta verification and feature matrix
 
+## Product refinement acceptance, 8 December 2026
+
+This release keeps the existing Next.js application, account API, and SQLite/PostgreSQL storage. The sidebar has five destinations. Account controls open from the avatar and group profile, BANA preferences, general settings, and support. Hôm nay shows up to three upcoming activities and keeps its four-pillar summary. Hành trình uses a single trend chart and a collapsed check-in. Approved task batches and their undo links stay in the original BANA conversation.
+
+| Area | Status | Evidence |
+| --- | --- | --- |
+| Account menu and responsive navigation | PASS | Edge opens the menu using the keyboard, restores focus on Escape, closes on outside click, and opens Settings from a mobile viewport. Six views pass horizontal overflow checks at 320, 375, 390, 768, 1024, 1280, 1440 and 1920 px. |
+| Registration, sessions, account isolation and profiles | PASS | Both browser runs exercise sign-up, onboarding, denied cross-account writes, conflicting revisions, invalid origin, logout, re-login and persistence in a fresh browser context after a server restart. |
+| Password recovery and migration | PASS | Both databases run the full flow using a loopback mail fixture. A valid link changes the password, invalidates the old session, rejects replay, and permits sign-in with the new password. Unknown addresses receive the same acknowledgement. |
+| Real recovery-email delivery | BLOCKED | Requires a Resend API key, verified sender and canonical HTTPS origin in the target environment. |
+| Journey and shared activity state | PASS | The browser records a completion and opens Journey. It changes the chart to 30 days and saves energy, programme fit and a note. Service tests distinguish zero from missing data and exclude recorded recovery holds. |
+| TimeLife, chat, and unexpected meetings | PASS | Edge applies a task proposal in chat and sees its committed state after reload. It also applies a 17:00–20:00 meeting, verifies dinner moves to 20:00 and bedtime stays at 22:15. Service tests cover undo, deadlines, repeated tasks, travel, dependencies and overload. |
+| Movement, meals and recovery | PASS | Service tests cover 45-minute gym to 10-minute at-home activity, low-energy holds, approved workout moves, nutrition filters, music and journaling breaks, and differences when two profiles submit the same work. Estimates and menu guidance have the scope described in the existing feature matrix. |
+| Vietnamese memory and model safety | PASS | Tests cover a confirmed afternoon preference, removing a memory, structured request validation, invalid provider output and attempts to override server instructions. |
+| Credentialed AI requests | BLOCKED | The provider contract and failure handling were verified with controlled responses. Live calls require credentials and a configured model. |
+| Hosted rollout of this refinement | NOT TESTED | Production serves the previous deployment. The new application and migration were exercised locally. |
+| Database per-Member policies independent of the backend role | NOT TESTED | RLS is enabled on the private tables. The trusted owner connection relies on backend session checks to enforce Member isolation. |
+| Frame pacing and production latency on real devices | NOT TESTED | The local suite checks layout and interaction in Edge with reduced motion, and the production build generates lazy-loaded chunks. |
+
+The QA loop found two regressions in the new interfaces. The Journey check-in selector included option text in its accessible label, so the fields now expose a dedicated label. The chat completion message and its undo button shared a text node in the test locator, so the status now has its own element and the browser test also checks the API decision. Both browser runs passed after the fixes. A parser regression that treated “không thích tập buổi sáng” as a positive preference was covered and corrected before the final service run.
+
+Latest local results passed with **36 unit and service tests**, **2 Edge end-to-end journeys**, lint, type checking and build. `npm audit --omit=dev` returned zero known production dependency advisories. The source scan looked for common secret formats and tracked credential files. It found the environment template. Runtime access checks, hashed reset tokens, additive migrations, revision checks and transaction behavior were verified in the targeted tests.
+
+Visual inspection used the built app with a synthetic account on a 1440 px desktop and a 375 px mobile viewport. The empty Journey chart reserves less space while keeping the date controls accessible.
+
+To roll out this refinement, approve the target deployment, apply [migration 002](../migrations/002_password_resets.sql) to that target, then configure the verified sender if enabling password recovery. The [setup guide](../README.md#password-recovery) lists the required variables.
+
 ## Audit of the existing Member product
 
 | Area | Finding | Account-backed implementation |

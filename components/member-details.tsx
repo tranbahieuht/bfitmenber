@@ -2,9 +2,8 @@ import { Check, Circle, Download, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import type { Autonomy } from '../lib/member-data';
-import { clock, minutesOf, progress, type DayPlan } from '../lib/plan';
+import { clock, minutesOf } from '../lib/plan';
 import { GlassButton, GlassSurface } from './glass';
-import { categoryIcons } from './icons';
 
 export function TaskList({ tasks, onToggle }: {
   tasks: { id: string; title: string; completed: boolean; skipped?: boolean; time?: string }[];
@@ -24,33 +23,8 @@ export function TaskList({ tasks, onToggle }: {
   );
 }
 
-interface PlanOverviewProps {
-  plan: DayPlan;
-  baseline?: DayPlan;
-  onToggle: (id: string) => void;
-}
-
-export function MemberDetails({ plan, baseline, onToggle }: PlanOverviewProps) {
-  const groups = progress(plan, baseline);
-  return (
-    <div className="detail-grid">
-      {groups.map(({ id, name, done, total, adjusted }) => {
-        const Icon = categoryIcons[id];
-        const tasks = [...plan.activities, ...plan.habits].filter(task => task.category === id);
-        return (
-          <GlassSurface className="detail-card" key={id} aria-labelledby={`group-${id}`}>
-            <div className="detail-icon"><Icon size={22} /></div>
-            <h2 id={`group-${id}`}>{name}</h2>
-            <p>{total ? `${done} / ${total} hoạt động hoàn thành` : 'Không có kế hoạch'}{adjusted ? ` · ${adjusted} mục điều chỉnh` : ''}</p>
-            <TaskList tasks={tasks} onToggle={onToggle} />
-          </GlassSurface>
-        );
-      })}
-    </div>
-  );
-}
-
 interface SettingsProps {
+  section: 'ho-so' | 'chung' | 'bana';
   name: string;
   mode: Autonomy;
   protectedTime?: readonly [number, number];
@@ -67,7 +41,7 @@ const modes: { id: Autonomy; label: string; explanation: string }[] = [
   { id: 'adaptive', label: 'Adaptive', explanation: 'BANA có thể tự dời mục linh hoạt khi giữ nguyên thời lượng. Thêm lịch hoặc đổi thời lượng cần xác nhận.' },
 ];
 
-export function MemberSettings({ name, mode, protectedTime, accountEmail, onName, onMode, onProtect, onExport }: SettingsProps) {
+export function MemberSettings({ section, name, mode, protectedTime, accountEmail, onName, onMode, onProtect, onExport }: SettingsProps) {
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState('');
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -97,15 +71,15 @@ export function MemberSettings({ name, mode, protectedTime, accountEmail, onName
   }
   return (
     <div className="settings-grid">
-      <GlassSurface className="detail-card" aria-labelledby="profile-settings">
+      {section === 'ho-so' && <GlassSurface className="detail-card" aria-labelledby="profile-settings">
         <h2 id="profile-settings">Hồ sơ</h2>
         <form className="settings-form" onSubmit={save} key={name}>
           <label htmlFor="member-name">Tên hiển thị</label>
           <input id="member-name" name="name" required maxLength={40} defaultValue={name} />
           <GlassButton type="submit" className="button-bright" disabled={busy}>Lưu tên</GlassButton>
         </form>
-      </GlassSurface>
-      <GlassSurface className="detail-card" aria-labelledby="bana-settings">
+      </GlassSurface>}
+      {section === 'bana' && <GlassSurface className="detail-card" aria-labelledby="bana-settings">
         <div className="detail-icon"><ShieldCheck size={22} /></div>
         <h2 id="bana-settings">Quyền điều chỉnh của BANA</h2>
         <fieldset className="autonomy-options" disabled={busy}>
@@ -124,8 +98,8 @@ export function MemberSettings({ name, mode, protectedTime, accountEmail, onName
           </form>
           {issue && <p className="form-error" role="alert">{issue}</p>}
         </div>
-      </GlassSurface>
-      <GlassSurface className="detail-card" aria-labelledby="data-settings">
+      </GlassSurface>}
+      {section === 'chung' && <GlassSurface className="detail-card" aria-labelledby="data-settings">
         <h2 id="data-settings">Tài khoản và dữ liệu</h2>
         <p>Lịch và hội thoại được lưu trong tài khoản {accountEmail}.</p>
         <div className="entry-actions">
@@ -133,7 +107,7 @@ export function MemberSettings({ name, mode, protectedTime, accountEmail, onName
           {accountEmail && <a className="glass-button" href="#bat-dau">Cập nhật ưu tiên</a>}
           <GlassButton onClick={onExport}><Download size={15} aria-hidden="true" />Tải dữ liệu</GlassButton>
         </div>
-      </GlassSurface>
+      </GlassSurface>}
     </div>
   );
 }

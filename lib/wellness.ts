@@ -12,7 +12,7 @@ const meals: { name: string; ingredients: FoodRestriction[]; plant: boolean; min
   { name: 'Cơm, rau luộc và đậu xanh, nước chấm để riêng', ingredients: [], plant: true, minutes: 5, budget: 45000, source: 'buy' },
 ];
 
-export function mealGuidance(profile?: LifeProfile, legacyLimits?: string) {
+export function mealGuidance(profile?: LifeProfile, legacyLimits?: string, context?: { preparationMinutes?: number; rotation?: number }) {
   const restricted = new Set([...(profile?.allergies ?? []), ...(profile?.excludes ?? [])]);
   if (profile?.otherFoodLimits?.trim() || legacyLimits?.trim()) {
     return 'Chọn bữa đã được bạn xác nhận an toàn theo các lưu ý ăn uống đã lưu. Kiểm tra thành phần và nguy cơ tiếp xúc chéo trước khi ăn.';
@@ -20,11 +20,13 @@ export function mealGuidance(profile?: LifeProfile, legacyLimits?: string) {
   const matches = meals.filter(meal => meal.ingredients.every(ingredient => !restricted.has(ingredient)) &&
     (profile?.diet === 'vegetarian' ? meal.plant || meal.ingredients.every(ingredient => ingredient === 'egg') : profile?.diet !== 'vegan' || meal.plant) &&
     (profile?.cooking === undefined || profile.cooking === 'either' || meal.source === profile.cooking) &&
+    (context?.preparationMinutes === undefined || meal.minutes <= context.preparationMinutes) &&
     (profile?.preparationMinutes === undefined || meal.minutes <= profile.preparationMinutes) &&
     (profile?.mealBudgetVnd === undefined || meal.budget <= profile.mealBudgetVnd));
   if (!matches.length) return 'Dùng một bữa quen thuộc trong giới hạn ăn uống, ngân sách và thời gian bạn đã xác nhận.';
   const preferred = profile?.favoriteFoods?.toLocaleLowerCase('vi').split(/[,;]/).map(value => value.trim()).filter(Boolean);
-  const first = matches.find(meal => preferred?.some(value => meal.name.toLocaleLowerCase('vi').includes(value))) ?? matches[0];
+  const first = matches.find(meal => preferred?.some(value => meal.name.toLocaleLowerCase('vi').includes(value))) ??
+    matches[(context?.rotation ?? 0) % matches.length];
   return `${first.name}. Bạn có thể thêm một phần rau và điều chỉnh khẩu phần theo nhịp ăn quen thuộc.${profile?.allergies?.length ? ' Kiểm tra nguyên liệu, nước chấm và nguy cơ tiếp xúc chéo với người chế biến.' : ''}`;
 }
 
@@ -41,8 +43,8 @@ export function recoveryStatus(member: MemberState, day: string) {
   const check = member.life?.checkIns?.[day];
   if (!check && !member.checkIns?.[day]) return 'unknown';
   const lowSleep = check?.sleepMinutes !== undefined && check.sleepMinutes < 360;
-  if (lowSleep || (check?.energy ?? 3) <= 2 || (check?.sleepQuality ?? 3) <= 2 || member.checkIns?.[day] === 'tired') return 'rest';
-  if ((check?.stress ?? 3) >= 4 || member.checkIns?.[day] === 'busy') return 'lighter';
+  if (lowSleep || (check?.energy ?? 3) <= 2 || (check?.sleepQuality ?? 3) <= 2 || check?.fatigue === 5 || member.checkIns?.[day] === 'tired') return 'rest';
+  if ((check?.stress ?? 3) >= 4 || check?.fatigue === 4 || (check?.programFit ?? 3) <= 2 || member.checkIns?.[day] === 'busy') return 'lighter';
   return 'steady';
 }
 
@@ -105,6 +107,8 @@ export function relaxationSuggestion(profile: LifeProfile | undefined, slot?: re
     what === 'social' && length >= 10 ? ['Nhắn tin hoặc gọi cho người thân', 10] :
     what === 'walk' && length >= 10 && !profile?.movementLimits ? ['Đi dạo chậm nếu bạn thấy thoải mái', 10] :
     what === 'breath' ? ['Thở tự nhiên, chậm và thoải mái', 5] :
+    length >= 25 ? ['Đọc vài trang sách hoặc dành ít phút yên tĩnh', 15] :
+    length >= 15 ? ['Nghỉ ở chỗ yên tĩnh và rời màn hình', 10] :
     ['Tạm rời màn hình và thả lỏng', 5];
   return { title, minutes, label: slot ? `${clock(slot[0])} · ${minutes} phút` : `${minutes} phút` };
 }

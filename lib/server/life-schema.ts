@@ -27,6 +27,7 @@ export const lifeProfileSchema = z.strictObject({
 
 export const checkInSchema = z.strictObject({
   mood: rating.optional(), energy: rating.optional(), stress: rating.optional(),
+  fatigue: rating.optional(), programFit: rating.optional(),
   sleepMinutes: z.number().int().min(0).max(1440).optional(), sleepQuality: rating.optional(),
 }).refine(value => Object.keys(value).length > 0);
 
@@ -44,7 +45,9 @@ export const lifeTaskSchema = z.strictObject({
 export const lifeActionSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('profile'), profile: lifeProfileSchema }),
   z.strictObject({ type: z.literal('consent'), enabled: z.boolean() }),
-  z.strictObject({ type: z.literal('check-in'), day: dateSchema, values: checkInSchema }),
+  z.strictObject({ type: z.literal('communication'), style: z.enum(['concise', 'supportive']) }),
+  z.strictObject({ type: z.literal('check-in'), day: dateSchema, values: checkInSchema.optional(), note: text.optional() })
+    .refine(action => action.values !== undefined || action.note !== undefined),
   z.strictObject({ type: z.literal('memory.save'), id: z.uuid().optional(), kind: z.enum(memoryKinds),
     value: text.min(1), scope: z.enum(['planning', 'conversation']), until: dateSchema.optional(), active: z.boolean() }),
   z.strictObject({ type: z.literal('memory.delete'), id: z.uuid() }),
@@ -55,7 +58,7 @@ export const lifeActionSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('task.import'), draftId: z.uuid() }),
   z.strictObject({ type: z.literal('tasks.preview'), day: dateSchema }),
   z.strictObject({ type: z.literal('tasks.apply'), day: dateSchema, expectedRevision: z.number().int().nonnegative(),
-    expectedPlan: z.string().regex(/^[a-f0-9]{64}$/) }),
+    expectedPlan: z.string().regex(/^[a-f0-9]{64}$/), draftId: z.uuid().optional() }),
   z.strictObject({ type: z.literal('meal.save'), day: dateSchema, kind: z.enum(mealKinds), text: text.min(1) }),
   z.strictObject({ type: z.literal('meal.delete'), day: dateSchema, id: z.uuid() }),
   z.strictObject({ type: z.literal('movement.preview'), day: dateSchema, id: z.string().max(80) }),

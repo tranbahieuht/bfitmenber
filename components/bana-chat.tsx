@@ -3,6 +3,8 @@ import { motion } from 'motion/react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { ChatEntry, ScheduleProposal } from '../lib/bana';
 import type { BanaStage } from '../lib/bana-stream';
+import { lifeCommand } from '../lib/member-store';
+import type { TimeLifePlan } from '../lib/timelife';
 import { clock, formatDay, formatDuration } from '../lib/plan';
 import { BanaOrb, type OrbPhase } from './bana-orb';
 import { GlassButton, GlassSurface } from './glass';
@@ -29,13 +31,30 @@ interface ChatMessageProps {
   onDecision: (proposal: ScheduleProposal, apply: boolean) => void;
   onUndo: (day: string) => void;
   taskSaved?: boolean;
+  taskSchedule?: ScheduleProposal;
+  taskScheduleDecision?: Result;
+  canUndoTask?: boolean;
   onSaveTasks?: (id: string) => Promise<boolean>;
 }
 
-export function ChatMessage({ entry, decision, canUndo, processing, onDecision, onUndo, taskSaved, onSaveTasks }: ChatMessageProps) {
+export function ChatMessage({ entry, decision, canUndo, processing, onDecision, onUndo, taskSaved, onSaveTasks,
+  taskSchedule, taskScheduleDecision, canUndoTask }: ChatMessageProps) {
   const draft = entry.proposal;
   const taskDraft = entry.taskDraft;
   const [savingTasks, setSavingTasks] = useState(false);
+  const [taskPreview, setTaskPreview] = useState<{ plan: TimeLifePlan; revision: number; key: string }>();
+  const [taskError, setTaskError] = useState('');
+  const taskDay = taskDraft?.tasks[0]?.day;
+  const canPlanHere = Boolean(taskDay && taskDraft?.tasks.every(task => task.day === taskDay && task.duration));
+
+  async function previewTasks() {
+    if (!taskDay) return;
+    setTaskError('');
+    const result = await lifeCommand({ type: 'tasks.preview', day: taskDay }, undefined, true);
+    if (result?.plan && result.planKey && result.account) {
+      setTaskPreview({ plan: result.plan, key: result.planKey, revision: result.account.revision });
+    } else setTaskError(result?.issue ?? 'Chưa xem trước được. Hãy thử lại.');
+  }
   return (
     <motion.div className={`chat-message message-${entry.role}`} layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
       transition={{ layout: layoutSpring, duration: timing.hover, ease: timing.ease }}>
@@ -56,7 +75,7 @@ export function ChatMessage({ entry, decision, canUndo, processing, onDecision, 
             </ul>
             {decision ? (
               <div className="proposal-result" role="status">
-                {decision === 'applied' && <Check size={15} aria-hidden="true" />}{finished[decision]}
+                {decision === 'applied' && <Check size={15} aria-hidden="true" />}<span>{finished[decision]}</span>
                 {canUndo && decision === 'applied' && <GlassButton disabled={processing} onClick={() => onUndo(draft.day)}><RotateCcw size={13} />Hoàn tác</GlassButton>}
               </div>
             ) : (
@@ -72,11 +91,43 @@ export function ChatMessage({ entry, decision, canUndo, processing, onDecision, 
             <span>{formatDay(task.day)} · {task.start === undefined ? 'Giờ linh hoạt' : clock(task.start)}
               {' · '}{task.duration ? formatDuration(task.duration) : 'Chưa có thời lượng'}
               {task.deadline !== undefined && ` · Trước ${clock(task.deadline)}`}</span></li>)}</ul>
-          {taskSaved ? <a className="glass-button" href={`#lich-trinh?ngay=${taskDraft.tasks[0].day}&xep=1`}>Mở TimeLife</a> :
+          {taskSaved ? <div className="proposal-actions">
+            <a className="glass-button" href={`#lich-trinh?ngay=${taskDay}${taskScheduleDecision === 'applied' ? '' : '&xep=1'}`}>Mở TimeLife</a>
+            {canPlanHere && !taskPreview && taskScheduleDecision !== 'applied' && <GlassButton disabled={processing || savingTasks} onClick={async () => {
+              setSavingTasks(true);
+              try { await previewTasks(); } finally { setSavingTasks(false); }
+            }}>Xem lịch đề xuất</GlassButton>}
+          </div> :
             onSaveTasks && <GlassButton disabled={processing || savingTasks} className="button-bright" onClick={async () => {
               setSavingTasks(true);
-              try { await onSaveTasks(taskDraft.id); } finally { setSavingTasks(false); }
-            }}>{savingTasks ? 'Đang lưu…' : 'Lưu các công việc'}</GlassButton>}
+              try {
+                if (await onSaveTasks(taskDraft.id) && canPlanHere) await previewTasks();
+              } finally { setSavingTasks(false); }
+            }}>{savingTasks ? 'Đang xử lý…' : canPlanHere ? 'Xem lịch đề xuất' : 'Lưu các công việc'}</GlassButton>}
+          {taskPreview && taskScheduleDecision !== 'applied' && <div>
+            <strong>{taskPreview.plan.status === 'infeasible' ? 'Chưa đủ thời gian để xếp lịch' : 'Lịch đề xuất'}</strong>
+            <ul>{taskPreview.plan.changes.map(({ after }) => <li key={after.id}><strong>{after.title}</strong><span>{clock(after.start)} – {clock(after.start + after.duration)}</span></li>)}
+              {taskPreview.plan.unscheduled.map(task => <li key={task.id}><strong>{task.title}</strong><span>Chưa xếp được</span></li>)}</ul>
+            {taskDay && taskPreview.plan.status !== 'infeasible' && taskPreview.plan.changes.length > 0 && <GlassButton
+              disabled={processing || savingTasks} className="button-bright" onClick={async () => {
+                setSavingTasks(true);
+                setTaskError('');
+                try {
+                  const result = await lifeCommand({ type: 'tasks.apply', day: taskDay, draftId: taskDraft.id,
+                    expectedRevision: taskPreview.revision, expectedPlan: taskPreview.key }, undefined, true);
+                  if (!result || result.issue) {
+                    setTaskPreview(undefined);
+                    setTaskError(result?.issue ?? 'Lịch đã thay đổi. Hãy xem lại bản đề xuất.');
+                  } else setTaskPreview(undefined);
+                } finally { setSavingTasks(false); }
+              }}>Áp dụng lịch</GlassButton>}
+          </div>}
+          {taskSchedule && taskScheduleDecision === 'applied' && <div>
+            <p role="status">Đã áp dụng vào lịch trình</p>
+            <ul>{taskSchedule.changes.map(({ after }) => <li key={after.id}><strong>{after.title}</strong><span>{clock(after.start)} – {clock(after.start + after.duration)}</span></li>)}</ul>
+            {canUndoTask && <GlassButton disabled={processing} onClick={() => onUndo(taskSchedule.day)}><RotateCcw size={13} />Hoàn tác</GlassButton>}
+          </div>}
+          {taskError && <p role="alert">{taskError}</p>}
         </div>}
       </div>
     </motion.div>
@@ -121,12 +172,13 @@ interface ChatProps {
   onUndo: (day: string) => void;
   onClear: () => void;
   savedTaskDrafts?: Record<string, number>;
+  taskSchedules?: Record<string, ScheduleProposal>;
   onSaveTasks?: (id: string) => Promise<boolean>;
 }
 
 export function BanaChat({
   phase, entries, decisions, undoIds, day, threadKey, apiConnected, initialPrompt, quickPrompt, unavailable, pending, otherRequest, stage,
-  workspace, onStop, onRetry, onSend, onDecision, onUndo, onClear, savedTaskDrafts, onSaveTasks,
+  workspace, onStop, onRetry, onSend, onDecision, onUndo, onClear, savedTaskDrafts, onSaveTasks, taskSchedules,
 }: ChatProps) {
   const [input, setInput] = useState(initialPrompt ?? '');
   const [tray, setTray] = useState<'prompts' | 'menu' | 'history'>();
@@ -255,10 +307,14 @@ export function BanaChat({
               const area = event.currentTarget;
               stickToLatest.current = area.scrollHeight - area.scrollTop - area.clientHeight < 72;
             }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: timing.hover }}>
-            {entries.map(entry => <ChatMessage key={entry.id} entry={entry} decision={entry.proposal && decisions[entry.proposal.id]} canUndo={Boolean(entry.proposal && undoIds.includes(entry.proposal.id))}
+            {entries.map(entry => {
+              const taskSchedule = entry.taskDraft && taskSchedules?.[entry.taskDraft.id];
+              return <ChatMessage key={entry.id} entry={entry} decision={entry.proposal && decisions[entry.proposal.id]} canUndo={Boolean(entry.proposal && undoIds.includes(entry.proposal.id))}
               taskSaved={Boolean(entry.taskDraft && savedTaskDrafts?.[entry.taskDraft.id])} onSaveTasks={onSaveTasks}
+              taskSchedule={taskSchedule} taskScheduleDecision={taskSchedule && decisions[taskSchedule.id]} canUndoTask={Boolean(taskSchedule && undoIds.includes(taskSchedule.id))}
               processing={blocked}
-              onDecision={onDecision} onUndo={onUndo} />)}
+              onDecision={onDecision} onUndo={onUndo} />;
+            })}
             {busy && <div className="chat-thinking" aria-hidden="true"><Sparkle size={15} />
               {stage === 'saving' ? 'Đang đồng bộ lịch…' : stage === 'checking' ? 'Đang kiểm tra phương án…' : 'Đang hiểu yêu cầu…'}</div>}
           </motion.div>

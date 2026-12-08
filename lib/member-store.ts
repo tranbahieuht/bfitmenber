@@ -50,6 +50,24 @@ export function navigateMember(hash: string) {
   window.location.hash = hash;
 }
 
+export async function logoutMember() {
+  try {
+    const response = await fetch('/api/session', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'logout' }),
+      signal: AbortSignal.timeout(12_000),
+    });
+    if (!response.ok) throw new Error('Unable to end session');
+    fetchVersion++;
+    setAccount(null);
+    notifyOtherTabs();
+    navigateMember('tai-khoan');
+    return true;
+  } catch {
+    reportMemberError('Chưa đăng xuất được. Hãy kiểm tra kết nối và thử lại.');
+    return false;
+  }
+}
+
 export function useMemberError() {
   return useSyncExternalStore(subscribe, () => error, () => '');
 }
@@ -63,7 +81,7 @@ export function reportMemberError(message: string) {
 export async function refreshAccount(explicit = false) {
   const version = ++fetchVersion;
   try {
-    const response = await fetch('/api/member', { cache: 'no-store' });
+    const response = await fetch('/api/member', { cache: 'no-store', signal: AbortSignal.timeout(10_000) });
     if (!response.ok) throw new Error('Invalid session response');
     const data: { account: MemberAccount | null } = await response.json();
     if (version === fetchVersion) {
@@ -97,8 +115,10 @@ function accountWrite<T extends object = object>(
     try {
       const payload = body(account);
       if (!payload) return {} as T;
+      const deadline = AbortSignal.timeout(onStage ? 35_000 : 15_000);
       const response = await fetch(path, {
-        method, headers: { 'Content-Type': 'application/json', ...(onStage ? { Accept: banaStreamType } : {}) }, signal,
+        method, headers: { 'Content-Type': 'application/json', ...(onStage ? { Accept: banaStreamType } : {}) },
+        signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
         body: JSON.stringify({ ...payload, accountId: owner, revision: account.revision }),
       });
       const parsed = onStage && response.headers.get('content-type')?.includes(banaStreamType)

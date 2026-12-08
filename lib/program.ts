@@ -104,7 +104,8 @@ export function programDay(member: MemberState, period: ProgramPeriod, day: stri
     const guidance: Record<Category, Guidance> = {
       nutrition: { title: 'Bữa ăn cân bằng', metric: water ?? 'Ăn đều · Bổ sung nước', steps: [
         'Kết hợp rau, thực phẩm giàu đạm và một phần tinh bột phù hợp với thói quen của bạn.',
-        mealGuidance(life, member.profile?.meals),
+        mealGuidance(life, member.profile?.meals, { rotation: weekdayOf(day),
+          preparationMinutes: session?.duration }),
         ...(resting === undefined ? [] : [`Năng lượng lúc nghỉ ước tính khoảng ${localizedNumber.format(resting)} kcal mỗi ngày. Mức này dùng để tham khảo, còn nhu cầu cả ngày phụ thuộc hoạt động thực tế.`]),
         ...(daily ? [`Với mức vận động tự khai báo, nhu cầu duy trì ước tính vào khoảng ${localizedNumber.format(daily[0])}–${localizedNumber.format(daily[1])} kcal mỗi ngày.`] : []),
         water ? `Phân bổ mục tiêu ${water} trong các bữa và khoảng nghỉ theo hướng dẫn riêng của bạn.`

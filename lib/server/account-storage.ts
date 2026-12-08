@@ -50,6 +50,19 @@ function local() {
       COMMIT;
     `);
   }
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0) < 2) {
+    db.exec(`
+      BEGIN IMMEDIATE;
+      CREATE TABLE IF NOT EXISTS password_resets (
+        member_id TEXT PRIMARY KEY REFERENCES members(id) ON DELETE CASCADE,
+        digest TEXT NOT NULL UNIQUE,
+        expires INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS password_resets_expires ON password_resets(expires);
+      PRAGMA user_version = 2;
+      COMMIT;
+    `);
+  }
   sqlite = db;
   return db;
 }
@@ -62,11 +75,40 @@ function remote() {
 
 function localRows<T extends Record<string, unknown>>(query: string, values: Value[]) {
   const positional: Value[] = [];
-  const statement = query.replaceAll('bfit_member.', '').replace(/\$(\d+)/g, (_, index: string) => {
+  const statement = query.replaceAll('bfit_member.', '').replace(' FOR UPDATE OF m', '').replace(/\$(\d+)/g, (_, index: string) => {
     positional.push(values[Number(index) - 1]);
     return '?';
   });
   return local().prepare(statement).all(...positional) as T[];
+}
+
+export async function redeemPasswordReset(digest: string, salt: string, verifier: string) {
+  const claim = 'DELETE FROM bfit_member.password_resets WHERE digest = $1 AND expires > $2 RETURNING member_id';
+  const change = 'UPDATE bfit_member.members SET salt = $1, verifier = $2 WHERE id = $3 RETURNING id';
+  const revoke = 'DELETE FROM bfit_member.sessions WHERE member_id = $1';
+  const parameters = [digest, Date.now()];
+  try {
+    const db = remote();
+    if (db) return await db.begin(async tx => {
+      const [token] = await tx.unsafe<{ member_id: string }[]>(claim, parameters);
+      if (!token) return false;
+      const updated = await tx.unsafe(change, [salt, verifier, token.member_id]);
+      await tx.unsafe(revoke, [token.member_id]);
+      return updated.length === 1;
+    });
+    const connection = local();
+    connection.exec('BEGIN IMMEDIATE');
+    try {
+      const [token] = localRows<{ member_id: string }>(claim, parameters);
+      const updated = token ? localRows(change, [salt, verifier, token.member_id]) : [];
+      if (token) localRows(revoke, [token.member_id]);
+      connection.exec('COMMIT');
+      return updated.length === 1;
+    } catch (error) {
+      connection.exec('ROLLBACK');
+      throw error;
+    }
+  } catch { throw new AccountStorageUnavailable(); }
 }
 
 export async function accountRows<T extends Record<string, unknown>>(query: string, values: Value[] = []): Promise<T[]> {

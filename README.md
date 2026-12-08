@@ -21,6 +21,10 @@ Local development defaults to SQLite in `.bfit`. On Vercel the runtime accepts t
 
 To transfer a persistent SQLite installation, set `BFIT_SQLITE_IMPORT_FILE` to the absolute path of a consistent SQLite snapshot and run `npm run db:import-sqlite` against the migrated destination. The transfer preserves Member IDs, password verifiers, schedules, account revisions and action receipts. It rolls back on conflicting destination records. Members sign in again after the transfer.
 
+## Password recovery
+
+Apply migration `002_password_resets.sql` to the intended PostgreSQL database. The migration command applies both SQL files in order. Configure the canonical HTTPS `BFIT_APP_ORIGIN`, a Resend server key in `BFIT_RESET_MAIL_KEY` and a verified sender in `BFIT_RESET_MAIL_FROM`. The app uses an expiring single-use link and revokes prior sessions after a successful reset. The mail fixture in the local browser suite receives synthetic messages on loopback. [Resend Send Email API](https://resend.com/docs/api-reference/emails/send-email)
+
 ## Verify
 
 ```sh

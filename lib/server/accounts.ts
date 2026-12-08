@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { initialMember, type MemberAccount, type MemberState } from '../member-data';
-import { accountRows, writeAccountState, type Receipt } from './account-storage';
+import { accountRows, redeemPasswordReset, writeAccountState, type Receipt } from './account-storage';
 
 export const cookieName = 'bfit_session';
 export const sessionSeconds = 7 * 24 * 60 * 60;
@@ -40,7 +40,7 @@ export async function createMember(email: string, password: string, name: string
   const state = { ...initialMember, name, sample: false as const };
   const inserted = await accountRows('INSERT INTO bfit_member.members (id, email, salt, verifier, state) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(email) DO NOTHING RETURNING id',
     [id, email, salt, verifier, JSON.stringify(state)]);
-  return inserted.length ? id : undefined;
+  return inserted.length ? { id, verifier } : undefined;
 }
 
 export async function verifyMember(email: string, password: string) {
@@ -48,15 +48,40 @@ export async function verifyMember(email: string, password: string) {
     'SELECT id, salt, verifier FROM bfit_member.members WHERE email = $1', [email]);
   const calculated = await derive(password, row?.salt ?? '0'.repeat(32));
   const expected = Buffer.from(row?.verifier ?? '00'.repeat(32), 'hex');
-  return expected.length === calculated.length && timingSafeEqual(calculated, expected) ? row?.id : undefined;
+  return expected.length === calculated.length && timingSafeEqual(calculated, expected) && row
+    ? { id: row.id, verifier: row.verifier } : undefined;
 }
 
-export async function startSession(id: string) {
+export async function startSession(member: { id: string; verifier: string }) {
   const token = randomBytes(32).toString('base64url');
   const now = Date.now();
   await accountRows('DELETE FROM bfit_member.sessions WHERE expires <= $1', [now]);
-  await accountRows('INSERT INTO bfit_member.sessions (digest, member_id, expires) VALUES ($1,$2,$3)', [digest(token), id, now + sessionSeconds * 1000]);
-  return token;
+  const sessions = await accountRows(`INSERT INTO bfit_member.sessions (digest, member_id, expires)
+    SELECT $1, member_id, $2 FROM (SELECT m.id AS member_id FROM bfit_member.members m WHERE m.id = $3 AND m.verifier = $4 FOR UPDATE OF m) verified
+    RETURNING digest`, [digest(token), now + sessionSeconds * 1000, member.id, member.verifier]);
+  return sessions.length ? token : undefined;
+}
+
+export async function allowResetAttempt(action: 'request' | 'redeem', key: string) {
+  const interval = 15 * 60_000;
+  return await limit(`reset-${action}:total`, 100, interval) && await limit(`reset-${action}:${digest(key)}`, action === 'request' ? 3 : 5, interval);
+}
+
+export async function issuePasswordReset(email: string) {
+  const token = randomBytes(32).toString('base64url');
+  const now = Date.now();
+  await accountRows('DELETE FROM bfit_member.password_resets WHERE expires <= $1', [now]);
+  const rows = await accountRows(`INSERT INTO bfit_member.password_resets (member_id, digest, expires)
+    SELECT id, $2, $3 FROM bfit_member.members WHERE email = $1
+    ON CONFLICT(member_id) DO UPDATE SET digest = excluded.digest, expires = excluded.expires
+    RETURNING member_id`, [email, digest(token), now + 30 * 60_000]);
+  return rows.length ? token : undefined;
+}
+
+export async function resetMemberPassword(token: string, password: string) {
+  const salt = randomBytes(16).toString('hex');
+  const verifier = (await derive(password, salt)).toString('hex');
+  return redeemPasswordReset(digest(token), salt, verifier);
 }
 
 export async function endSession(token?: string) {
@@ -90,10 +115,10 @@ export function allowAccountAction(member: string, scope: 'chat' | 'life', maxim
   return limit(`${scope}:${member}`, maximum, 60_000);
 }
 
-export async function removeAccount(account: MemberAccount, token: string) {
-  const rows = await accountRows(`DELETE FROM bfit_member.members WHERE id = $1 AND EXISTS
+export async function removeAccount(account: MemberAccount, token: string, verifier: string) {
+  const rows = await accountRows(`DELETE FROM bfit_member.members WHERE id = $1 AND verifier = $4 AND EXISTS
     (SELECT 1 FROM bfit_member.sessions WHERE member_id = $1 AND digest = $2 AND expires > $3) RETURNING id`,
-    [account.id, digest(token), Date.now()]);
+    [account.id, digest(token), Date.now(), verifier]);
   return Boolean(rows.length);
 }
 

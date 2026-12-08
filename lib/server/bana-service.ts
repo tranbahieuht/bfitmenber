@@ -1,10 +1,12 @@
 import { z } from 'zod';
 import { executeProgramIntent, localIntent, programTools, requestedDay, type ProgramContext, type ProgramIntent } from '../bana-program';
-import { plain, requestedTiming, type BanaResponse, type ChatEntry } from '../bana';
+import { plain, proposal, requestedTiming, type BanaResponse, type ChatEntry } from '../bana';
 import { explicitSleep, requestsOverride, safetyResponse } from '../bana-safety';
 import { lifeTimeZone, type LifeTaskInput } from '../life-data';
 import { planFor } from '../member-data';
-import { isProtected, shiftDay, validDay } from '../plan';
+import { clock, isProtected, minutesOf, shiftDay, validDay, type Activity } from '../plan';
+import { freeSlots, unavailableSlots } from '../timelife';
+import { recoveryStatus, relaxationSuggestion } from '../wellness';
 import { configuredIntentProvider } from './bana-provider';
 import { lifeTaskSchema, type LifeAction } from './life-schema';
 import { intakeTasks } from '../task-intake';
@@ -75,6 +77,24 @@ async function understand(context: ProgramContext, history: ChatEntry[], signal:
 
 type ExplicitRecord = Extract<LifeAction, { type: 'check-in' | 'memory.save' }>;
 
+function recoveryOffer(context: ProgramContext, value: string) {
+  const minutes = Number(value.match(/\b(?:co|con)\s+(\d{1,2})\s+phut\s+(?:ranh|nghi|thu gian)\b/)?.[1]);
+  if (!minutes || minutes < 3 || minutes > 60 || !/\b(?:met|nghi|thu gian|phuc hoi)\b/.test(value) ||
+    /\bkhong (?:muon|can) nghi\b/.test(value)) return undefined;
+  const { member, today, minute } = context;
+  const plan = planFor(member, today);
+  const slots = freeSlots([...plan.activities, ...unavailableSlots(member, today, today)], minute, Math.min(1440, minute + minutes));
+  const free = slots.find(([start, end]) => end - start >= 3);
+  if (!free) return { text: 'Lịch hiện chưa có khoảng nghỉ phù hợp trong khung bạn vừa nêu. Bạn có thể nghỉ mắt hoặc thả lỏng ngay khi có khoảng trống.' };
+  const profile = member.life?.profile;
+  const avoidWalking = recoveryStatus(member, today) === 'rest' || Boolean(member.profile?.limits || profile?.movementLimits) || /\b(?:met|kiet suc)\b/.test(value);
+  const suggestion = relaxationSuggestion(avoidWalking && profile?.relaxation === 'walk' ? { ...profile, relaxation: 'screen-break' } : profile, free);
+  const after: Activity = { id: `care-${free[0]}`, title: suggestion.title, start: free[0], duration: suggestion.minutes,
+    completed: false, category: 'recovery', icon: 'moon' };
+  return { text: `${suggestion.title} trong ${suggestion.minutes} phút lúc ${clock(free[0])}. Phần thời gian còn lại để bạn tự chọn cách nghỉ.`,
+    proposal: proposal(today, plan, [{ after }]), requireApproval: true };
+}
+
 export async function replyToMember(context: ProgramContext, history: ChatEntry[], signal: AbortSignal):
   Promise<BanaResponse & { record?: ExplicitRecord; tasks?: LifeTaskInput[]; fallback?: boolean; requireApproval?: boolean }> {
   signal.throwIfAborted();
@@ -86,16 +106,36 @@ export async function replyToMember(context: ProgramContext, history: ChatEntry[
     ? 'Mình đã ghi nhận thời lượng ngủ bạn chia sẻ. Hôm nay ưu tiên nghỉ và xem lại các buổi tập chưa bắt đầu.'
     : 'Mình đã ghi nhận thời lượng ngủ bạn chia sẻ.',
     record: { type: 'check-in', day: context.today, values: sleep } };
-  if (/^(?:hay nho|ghi nho)\b.*\b(?:khong thich|tranh|khong muon)\b.*\b(?:tap|van dong)\b.*\bsang\b/.test(plain(context.message))) {
+  const normalized = plain(context.message);
+  const preferred = normalized.match(/\b(?:tu gio.*thich|hay nho.*thich|ghi nho.*thich)\b.*\b(?:tap|van dong)\b.*?\bbuoi\s+(sang|chieu|toi)\b/)?.[1];
+  if (preferred && !/\b(?:khong thich|khong muon|tranh)\b/.test(normalized)) {
+    const preference = { sang: 'buổi sáng', chieu: 'buổi chiều', toi: 'buổi tối' }[preferred]!;
+    return { text: `Mình đã ghi nhớ bạn thích tập vào ${preference}.`,
+      record: { type: 'memory.save', kind: 'movement', value: preference, scope: 'planning', active: true } };
+  }
+  if (/^(?:hay nho|ghi nho)\b.*\b(?:khong thich|tranh|khong muon)\b.*\b(?:tap|van dong)\b.*\bsang\b/.test(normalized)) {
     return { text: 'Mình đã ghi nhớ ưu tiên tránh tập buổi sáng. Bạn có thể sửa hoặc xóa trong Cài đặt.',
       record: { type: 'memory.save', kind: 'movement', value: 'tránh buổi sáng', scope: 'planning', active: true } };
   }
+  const rest = recoveryOffer(context, normalized);
+  if (rest) return rest;
   if (/\b(?:hai|ba|bon|nam|[2-9])\s+deadline\b/.test(plain(context.message))) {
     return { text: 'Bạn cho mình tên và thời lượng dự kiến của từng việc nhé. Mình sẽ kiểm tra khoảng trống trước hạn.' };
   }
   const tasks = intakeTasks(context);
+  const bed = minutesOf(context.member.profile?.sleepStart ?? '');
+  const wake = minutesOf(context.member.profile?.sleepEnd ?? '');
+  const awake = bed === undefined || wake === undefined ? 1440 : 1440 - (wake - bed + 1440) % 1440;
+  const totals = new Map<string, number>();
+  for (const task of tasks) totals.set(task.day, (totals.get(task.day) ?? 0) + (task.duration ?? 0) + task.travel);
+  if ([...totals.values()].some(total => total >= awake)) {
+    return { text: 'Danh sách vượt quá thời gian còn lại sau khi giữ giờ ngủ. Bạn có thể chọn việc ưu tiên, chia phần hoặc chuyển việc sang ngày khác. Mình chưa áp dụng thay đổi nào.' };
+  }
+  if (tasks.some(task => (task.duration ?? 0) > 720)) return { text: 'Bạn có thể chia việc kéo dài hơn 12 giờ thành các phần để mình tìm khung phù hợp và giữ thời gian ăn, nghỉ.' };
   if (tasks.length && tasks.every(task => lifeTaskSchema.safeParse(task).success)) {
-    return { text: 'Mình đã tách các việc bạn nhắc đến. Bạn có thể lưu vào TimeLife và bổ sung giờ hoặc thời lượng còn thiếu trước khi xếp lịch.', tasks };
+    return { text: tasks.every(task => task.duration) && totals.size === 1
+      ? 'Mình đã tách các việc. Bạn có thể xem lịch đề xuất tại đây trước khi áp dụng.'
+      : 'Mình đã tách các việc. Bạn có thể lưu vào TimeLife và bổ sung giờ hoặc thời lượng còn thiếu trước khi xếp lịch.', tasks };
   }
   let intent: ProgramIntent;
   let fallback = false;
@@ -108,6 +148,9 @@ export async function replyToMember(context: ProgramContext, history: ChatEntry[
   }
   signal.throwIfAborted();
   const reply = executeProgramIntent(context, intent);
+  if (context.member.life?.communicationStyle === 'concise' && reply.proposal) {
+    reply.text = reply.text.replace(/ (?:Bạn có thể xem và duyệt bên dưới|Bạn xem thay đổi bên dưới trước khi áp dụng)\.$/u, '');
+  }
   return fallback && intent.tool === 'clarify'
     ? { ...reply, text: 'BANA chưa phân tích được câu này. Bạn có thể thử lại hoặc nhập giờ trực tiếp trong Lịch trình.', fallback }
     : { ...reply, fallback, requireApproval: localIntent(context).tool === 'clarify' };

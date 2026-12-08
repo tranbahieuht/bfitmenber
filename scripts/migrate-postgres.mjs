@@ -1,16 +1,18 @@
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import postgres from 'postgres';
 
 const url = process.env.BFIT_POSTGRES_URL;
 if (!url) throw new Error('Set BFIT_POSTGRES_URL for the intended database.');
 const sql = postgres(url, { max: 1, prepare: false, connect_timeout: 10 });
 try {
-  const migration = await readFile(new URL('../migrations/001_member_postgres.sql', import.meta.url), 'utf8');
+  const directory = new URL('../migrations/', import.meta.url);
+  const files = (await readdir(directory)).filter(file => /^\d+_[a-z_]+\.sql$/.test(file)).sort();
+  const migrations = await Promise.all(files.map(file => readFile(new URL(file, directory), 'utf8')));
   await sql.begin(async transaction => {
     await transaction`SELECT pg_advisory_xact_lock(294827, 1)`;
-    await transaction.unsafe(migration).simple();
+    for (const migration of migrations) await transaction.unsafe(migration).simple();
   });
-  console.log('BFit Member PostgreSQL migration 001 applied.');
+  console.log(`BFit Member PostgreSQL migrations applied (${files.length}).`);
 } catch {
   console.error('Migration failed. Confirm the target and the database role permissions.');
   process.exitCode = 1;

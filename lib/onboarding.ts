@@ -245,7 +245,8 @@ export function buildProgram(member: MemberState, profile: MemberProfile, start:
           : style === 'gym-basic' && (physical?.equipment !== 'gym' || !physical.experience || physical.experience === 'starting') ? 'walk' : style;
       const recoveryStyle = content === 'mobility' || content === 'stretch' || content === 'active-recovery';
       const ideal = recoveryStyle || profile.goalFocus === 'recover' ? 10
-        : (content === 'gym-basic' || content === 'dumbbells') && physical?.experience === 'experienced' ? 30
+        : (content === 'gym-basic' || content === 'dumbbells') && physical?.experience === 'experienced'
+          ? Math.min(60, physical.exerciseMinutes ?? 30)
           : profile.goalFocus === 'move' || physical?.goal === 'fitness' || physical?.goal === 'strength' ? 20 : 15;
       const duration = Math.min(ideal, physical?.exerciseMinutes ?? ideal);
       const preferred = confirmedMovementWindow(member, day);
