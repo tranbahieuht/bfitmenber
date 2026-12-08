@@ -1,10 +1,7 @@
-import { ArrowLeft, ArrowRight, Check, Sparkle } from 'lucide-react';
 import Image from 'next/image';
 import { useState, type FormEvent } from 'react';
-import type { MemberAccount, MemberProfile } from '../lib/member-data';
+import type { MemberAccount } from '../lib/member-data';
 import { navigateMember, refreshAccount } from '../lib/member-store';
-import { blankProfile, starterPlan } from '../lib/onboarding';
-import { clock, formatDuration, minutesOf, type DayPlan } from '../lib/plan';
 import { GlassButton, GlassSurface } from './glass';
 
 export function MemberEntry({ account }: { account: MemberAccount | null | undefined }) {
@@ -65,90 +62,6 @@ export function MemberEntry({ account }: { account: MemberAccount | null | undef
           </>
         )}
         {error && <p className="form-error" role="alert">{error}</p>}
-      </GlassSurface>
-    </div>
-  );
-}
-
-const steps = [
-  { prompt: 'Bạn muốn dành thời gian cho điều gì nhiều hơn?', detail: 'Mục tiêu và nhịp sinh hoạt giúp mình đặt ưu tiên cho kế hoạch.', fields: [
-    ['goal', 'Mục tiêu của bạn'], ['routine', 'Nhịp sinh hoạt tuần gần đây'],
-  ] },
-  { prompt: 'Một ngày làm việc của bạn thường bắt đầu và kết thúc lúc nào?', detail: 'Mình sẽ chừa thời gian cho công việc, bữa ăn và nghỉ ngơi.', fields: [
-    ['workStart', 'Bắt đầu làm việc', 'time'], ['workEnd', 'Kết thúc làm việc', 'time'], ['fixed', 'Lịch cố định của bạn'],
-  ] },
-  { prompt: 'Bạn muốn vận động và nghỉ ngơi theo nhịp nào?', detail: 'Giờ nghỉ bạn chia sẻ sẽ được bảo vệ khi BANA đề xuất dời lịch.', fields: [
-    ['movement', 'Vận động bạn thấy phù hợp'], ['meals', 'Thói quen ăn uống'], ['sleepStart', 'Giờ đi ngủ', 'time'], ['sleepEnd', 'Giờ thức dậy', 'time'],
-  ] },
-  { prompt: 'Có giới hạn nào bạn muốn mình tôn trọng?', detail: 'Chỉ chia sẻ những gì bạn muốn dùng để sắp xếp lịch.', fields: [
-    ['limits', 'Giới hạn hoặc ưu tiên của bạn'],
-  ] },
-] as const;
-
-export function MemberOnboarding({ name, existing, onConfirm }: { name: string; existing?: MemberProfile; onConfirm: (profile: MemberProfile, plan: DayPlan) => Promise<boolean> }) {
-  const [step, setStep] = useState(0);
-  const [profile, setProfile] = useState(existing ?? blankProfile);
-  const [busy, setBusy] = useState(false);
-  const [issue, setIssue] = useState('');
-  const current = steps[step];
-  const candidate = current ? undefined : starterPlan(profile);
-
-  function continueStep(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const input = Object.fromEntries(new FormData(event.currentTarget));
-    const next = { ...profile, ...input };
-    if (current === steps[1] && (Boolean(next.workStart) !== Boolean(next.workEnd) || next.workStart && minutesOf(next.workStart)! >= minutesOf(next.workEnd)!)) {
-      setIssue('Hãy nhập cả hai giờ làm việc, với giờ kết thúc sau giờ bắt đầu, hoặc bỏ qua phần này.');
-      return;
-    }
-    if (current === steps[2] && (Boolean(next.sleepStart) !== Boolean(next.sleepEnd) || next.sleepStart && next.sleepStart === next.sleepEnd)) {
-      setIssue('Hãy nhập cả giờ đi ngủ và giờ thức dậy khác nhau, hoặc bỏ qua phần này.');
-      return;
-    }
-    setIssue('');
-    setProfile(next);
-    setStep(step + 1);
-  }
-
-  async function save() {
-    if (!candidate) return;
-    setBusy(true);
-    if (await onConfirm(profile, candidate)) navigateMember('hom-nay');
-    else setIssue('Chưa lưu được kế hoạch. Bạn có thể thử lại.');
-    setBusy(false);
-  }
-
-  return (
-    <div className="entry-center">
-      <GlassSurface className="detail-card entry-card onboarding-card" aria-labelledby="onboarding-title">
-        <div className="detail-icon"><Sparkle size={20} aria-hidden="true" /></div>
-        <h1 id="onboarding-title">{candidate ? 'Xem lại kế hoạch đầu tiên' : `Làm quen với BANA, ${name}`}</h1>
-        {current ? (
-          <>
-            <progress value={step + 1} max={steps.length} aria-label={`Bước ${step + 1} / ${steps.length}`} />
-            <div className="onboarding-prompt"><h2>{current.prompt}</h2><p>{current.detail}</p></div>
-            <form className="settings-form onboarding-form" onSubmit={continueStep} key={step}>
-              {current.fields.map(([field, label, type]) => (
-                <label key={field}>{label}<input name={field} type={type || 'text'} maxLength={220} defaultValue={profile[field]} /></label>
-              ))}
-              <div className="entry-actions">
-                {step > 0 && <GlassButton onClick={() => { setIssue(''); setStep(step - 1); }}><ArrowLeft size={15} />Quay lại</GlassButton>}
-                <GlassButton onClick={() => { setIssue(''); setStep(step + 1); }}>Bỏ qua</GlassButton>
-                <GlassButton type="submit" className="button-bright">Tiếp tục<ArrowRight size={15} /></GlassButton>
-              </div>
-            </form>
-          </>
-        ) : (
-          <>
-            <p>{existing ? 'Hồ sơ đã có kế hoạch. Bạn có thể lưu lại các ưu tiên vừa chỉnh.' : 'Duyệt lịch đề xuất hôm nay trước khi áp dụng.'}</p>
-            {!existing && <ul className="starter-list">{candidate?.activities.map(item => <li key={item.id}><time>{clock(item.start)}</time><strong>{item.title}</strong><small>{formatDuration(item.duration)}</small></li>)}</ul>}
-            <div className="entry-actions">
-              <GlassButton disabled={busy} onClick={() => { setIssue(''); setStep(steps.length - 1); }}><ArrowLeft size={15} />Chỉnh thông tin</GlassButton>
-              <GlassButton className="button-bright" disabled={busy} onClick={() => void save()}><Check size={16} />{busy ? 'Đang lưu…' : existing ? 'Lưu ưu tiên' : 'Áp dụng kế hoạch'}</GlassButton>
-            </div>
-          </>
-        )}
-        {issue && <p className="form-error" role="alert">{issue}</p>}
       </GlassSurface>
     </div>
   );

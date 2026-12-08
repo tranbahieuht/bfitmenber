@@ -1,6 +1,6 @@
 import {
   Armchair, BriefcaseBusiness, CalendarDays, Dumbbell, Footprints, LaptopMinimal, Moon,
-  Soup, Sunrise, UsersRound, Utensils, Waves,
+  Soup, Sunrise, UsersRound, Utensils, Waves, HeartHandshake,
 } from 'lucide-react';
 import type { ActivityIcon, Category } from '../lib/plan';
 
@@ -10,5 +10,5 @@ export const activityIcons = {
 } satisfies Record<ActivityIcon, typeof Sunrise>;
 
 export const categoryIcons = {
-  movement: Footprints, nutrition: Utensils, recovery: Waves,
+  movement: Footprints, nutrition: Utensils, wellbeing: HeartHandshake, recovery: Waves,
 } satisfies Record<Category, typeof Armchair>;

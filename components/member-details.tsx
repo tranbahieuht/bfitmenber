@@ -1,12 +1,12 @@
-import { Check, Circle, Download, Dumbbell, HeartHandshake, ShieldCheck, Utensils, Waves } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { Check, Circle, Download, ShieldCheck } from 'lucide-react';
+import { useState } from 'react';
 import type { FormEvent } from 'react';
-import type { Autonomy, CheckIn } from '../lib/member-data';
-import { clock, formatDay, minutesOf, ordered, progress, type DayPlan } from '../lib/plan';
+import type { Autonomy } from '../lib/member-data';
+import { clock, minutesOf, progress, type DayPlan } from '../lib/plan';
 import { GlassButton, GlassSurface } from './glass';
 import { categoryIcons } from './icons';
 
-function TaskList({ tasks, onToggle }: {
+export function TaskList({ tasks, onToggle }: {
   tasks: { id: string; title: string; completed: boolean; skipped?: boolean; time?: string }[];
   onToggle: (id: string) => void;
 }) {
@@ -26,99 +26,27 @@ function TaskList({ tasks, onToggle }: {
 
 interface PlanOverviewProps {
   plan: DayPlan;
+  baseline?: DayPlan;
   onToggle: (id: string) => void;
 }
 
-export function MemberDetails({ plan, onToggle }: PlanOverviewProps) {
-  const groups = progress(plan);
+export function MemberDetails({ plan, baseline, onToggle }: PlanOverviewProps) {
+  const groups = progress(plan, baseline);
   return (
     <div className="detail-grid">
-      {groups.map(({ id, name, done, total }) => {
+      {groups.map(({ id, name, done, total, adjusted }) => {
         const Icon = categoryIcons[id];
         const tasks = [...plan.activities, ...plan.habits].filter(task => task.category === id);
         return (
           <GlassSurface className="detail-card" key={id} aria-labelledby={`group-${id}`}>
             <div className="detail-icon"><Icon size={22} /></div>
             <h2 id={`group-${id}`}>{name}</h2>
-            <p>{done} / {total} hoạt động hoàn thành</p>
+            <p>{total ? `${done} / ${total} hoạt động hoàn thành` : 'Không có kế hoạch'}{adjusted ? ` · ${adjusted} mục điều chỉnh` : ''}</p>
             <TaskList tasks={tasks} onToggle={onToggle} />
           </GlassSurface>
         );
       })}
     </div>
-  );
-}
-
-const healthTabs = [
-  { id: 'nutrition', title: 'Dinh dưỡng', icon: Utensils, agenda: 'Bữa ăn theo lịch', habits: 'Thói quen dinh dưỡng' },
-  { id: 'movement', title: 'Tập luyện', icon: Dumbbell, agenda: 'Buổi tập theo lịch', habits: 'Vận động bổ trợ' },
-  { id: 'recovery', title: 'Phục hồi', icon: Waves, agenda: 'Khoảng nghỉ theo lịch', habits: 'Thói quen phục hồi' },
-  { id: 'wellbeing', title: 'Tinh thần', icon: HeartHandshake, agenda: '', habits: '' },
-] as const;
-
-const checkIns: { value: CheckIn; label: string }[] = [
-  { value: 'balanced', label: 'Ổn định' }, { value: 'busy', label: 'Bận rộn' }, { value: 'tired', label: 'Cần nghỉ' },
-];
-
-export function HealthPlan({ plan, day, onToggle, checkIn, onCheckIn }: PlanOverviewProps & {
-  day: string; checkIn?: CheckIn; onCheckIn: (value: CheckIn) => void;
-}) {
-  const [active, setActive] = useState(0);
-  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
-  const { id, title, icon: Icon, agenda, habits } = healthTabs[active];
-  const scheduled = ordered(plan.activities).filter(activity => activity.category === id && !activity.skipped).map(activity => ({
-    ...activity, time: `${clock(activity.start)} – ${clock(activity.start + activity.duration)}`,
-  }));
-  const checklist = plan.habits.filter(habit => habit.category === id);
-  const stats = progress(plan).find(group => group.id === id);
-
-  return (
-    <>
-      <div className="health-heading"><h1 className="page-title">Sức khỏe</h1><time dateTime={day || undefined}>{formatDay(day)}</time></div>
-      <div className="health-tabs" role="tablist" aria-label="Kế hoạch sức khỏe">
-        {healthTabs.map(({ id: category, title: label, icon: TabIcon }, index) => (
-          <button key={category} ref={node => { tabRefs.current[index] = node; }} type="button" role="tab"
-            id={`health-tab-${category}`} aria-controls={`health-panel-${category}`} aria-selected={active === index} tabIndex={active === index ? 0 : -1}
-            onClick={() => setActive(index)} onKeyDown={event => {
-              if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-              event.preventDefault();
-              const next = event.key === 'Home' ? 0 : event.key === 'End' ? healthTabs.length - 1
-                : (index + (event.key === 'ArrowLeft' ? -1 : 1) + healthTabs.length) % healthTabs.length;
-              setActive(next);
-              tabRefs.current[next]?.focus();
-            }}><TabIcon size={19} aria-hidden="true" />{label}</button>
-        ))}
-      </div>
-      <div className="health-tab-panels">
-        {healthTabs.map(tab => (
-          <div key={tab.id} role="tabpanel" id={`health-panel-${tab.id}`} aria-labelledby={`health-tab-${tab.id}`} hidden={tab.id !== id}>
-            {tab.id === id && (id === 'wellbeing' ? <GlassSurface className="detail-card check-in" aria-labelledby="check-in-title">
-              <h2 id="check-in-title">Hôm nay bạn cảm thấy thế nào?</h2>
-              <div className="check-in-actions" role="group" aria-label="Cảm nhận của bạn">
-                {checkIns.map(({ value, label }) => <GlassButton key={value} aria-pressed={checkIn === value} onClick={() => onCheckIn(value)}>{label}</GlassButton>)}
-              </div>
-              {checkIn === 'tired' && <p><a href={`#bana?ngay=${day}&goi-y=nghi`}>Xem lại lịch nghỉ với BANA</a></p>}
-              {checkIn === 'busy' && <p><a href={`#bana?ngay=${day}&goi-y=lich`}>Xem lịch với BANA</a></p>}
-            </GlassSurface> : <>
-              <div className="health-summary">
-                <div className="detail-icon"><Icon size={22} aria-hidden="true" /></div>
-                <div><h2>{title}</h2>{stats && <p>{stats.done} / {stats.total} hoạt động hoàn thành</p>}</div>
-              </div>
-              <div className="health-detail-grid">
-                <GlassSurface className="detail-card" aria-labelledby="health-agenda">
-                  <h3 id="health-agenda">{agenda}</h3>
-                  {scheduled.length ? <TaskList tasks={scheduled} onToggle={onToggle} /> : <p>Chưa có hoạt động.</p>}
-                </GlassSurface>
-                <GlassSurface className="detail-card" aria-labelledby="health-habits">
-                  <h3 id="health-habits">{habits}</h3>
-                  {checklist.length ? <TaskList tasks={checklist} onToggle={onToggle} /> : <p>Chưa có thói quen.</p>}
-                </GlassSurface>
-              </div>
-            </>)}
-          </div>
-        ))}
-      </div>
-    </>
   );
 }
 

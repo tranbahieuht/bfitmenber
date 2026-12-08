@@ -3,9 +3,14 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { initialMember, type MemberAccount, type MemberState } from './member-data';
 import { localDay, localMinute } from './plan';
+import type { LifeAction } from './server/life-schema';
+import type { TimeLifePlan } from './timelife';
+import { banaStreamType, readBanaStream, type BanaStage } from './bana-stream';
+import type { WorkoutPreview } from './life-data';
 
 const empty = JSON.stringify(initialMember);
 const key = 'bfit-member:v1';
+export const accountChangeKey = 'bfit-account-change:v1';
 let fallback = empty;
 let useFallback = false;
 let account: MemberAccount | null | undefined;
@@ -17,6 +22,10 @@ const listeners = new Set<() => void>();
 
 function notify() {
   listeners.forEach(listener => listener());
+}
+
+function notifyOtherTabs() {
+  try { localStorage.setItem(accountChangeKey, crypto.randomUUID()); } catch { /* Cross-tab sync is optional. */ }
 }
 
 function setAccount(next: MemberAccount | null) {
@@ -94,33 +103,10 @@ export async function refreshAccount(explicit = false) {
 
 export function updateMember(update: (previous: MemberState) => MemberState) {
   if (account) {
-    const owner = account.id;
-    queue = queue.then(async () => {
-      if (account?.id !== owner) return false;
-      const previous = account;
-      const next = update(previous.state);
-      if (next === previous.state) return true;
-      try {
-        const response = await fetch('/api/member', {
-          method: 'PUT', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ accountId: owner, state: next, revision: previous.revision }),
-        });
-        const result = await response.json();
-        if (account?.id !== owner) return false;
-        if (result.account) setAccount(result.account as MemberAccount);
-        if (!response.ok) {
-          if (response.status === 401) setAccount(null);
-          reportMemberError(result.error ?? 'Chưa lưu được thay đổi. Hãy thử lại.');
-          return false;
-        }
-        reportMemberError('');
-        return true;
-      } catch {
-        reportMemberError('Chưa lưu được thay đổi. Kiểm tra kết nối và thử lại.');
-        return false;
-      }
-    });
-    return queue;
+    return accountWrite('/api/member', 'PUT', previous => {
+      const state = update(previous.state);
+      return state === previous.state ? undefined : { state };
+    }).then(Boolean);
   }
   if (account === undefined) {
     reportMemberError('Đang kiểm tra phiên. Hãy thử lại sau khi tải xong.');
@@ -136,6 +122,69 @@ export function updateMember(update: (previous: MemberState) => MemberState) {
   return Promise.resolve(true);
 }
 
+function accountWrite<T extends object = object>(
+  path: string, method: string, body: (previous: MemberAccount) => object | undefined, signal?: AbortSignal, quiet = false,
+  onStage?: (stage: BanaStage) => void,
+): Promise<T | false> {
+  const owner = account?.id;
+  const task = queue.then(async () => {
+    if (!owner || account?.id !== owner || signal?.aborted) return false as const;
+    try {
+      const payload = body(account);
+      if (!payload) return {} as T;
+      const response = await fetch(path, {
+        method, headers: { 'Content-Type': 'application/json', ...(onStage ? { Accept: banaStreamType } : {}) }, signal,
+        body: JSON.stringify({ ...payload, accountId: owner, revision: account.revision }),
+      });
+      const parsed = onStage && response.headers.get('content-type')?.includes(banaStreamType)
+        ? await readBanaStream(response, onStage) : { status: response.status, result: await response.json() };
+      const { status, result } = parsed;
+      const ok = status >= 200 && status < 300;
+      if (account?.id !== owner) return false as const;
+      if (result.account) {
+        const changed = result.account.revision !== account?.revision;
+        setAccount(result.account as MemberAccount);
+        if (changed && ok) notifyOtherTabs();
+      }
+      if (!ok) {
+        if (status === 401) setAccount(null);
+        if (path === '/api/life' && result.issue) return result as T;
+        if (!quiet && path !== '/api/bana') reportMemberError(result.error ?? 'Chưa lưu được thay đổi. Hãy thử lại.');
+        return false as const;
+      }
+      if (!quiet) reportMemberError('');
+      return result as T;
+    } catch {
+      if (!quiet && !signal?.aborted && path !== '/api/bana') reportMemberError('Chưa lưu được thay đổi. Kiểm tra kết nối và thử lại.');
+      return false as const;
+    }
+  });
+  queue = task.then(Boolean);
+  return task;
+}
+
+export function memberCommand<T extends object = object>(payload: object, expectedRevision?: number, requestId = crypto.randomUUID()) {
+  return accountWrite<T>('/api/member', 'PATCH', () => ({ ...payload, expectedRevision, requestId }));
+}
+
+export function lifeCommand(action: LifeAction, requestId = crypto.randomUUID(), quiet = false) {
+  return accountWrite<{ plan?: TimeLifePlan; planKey?: string; workout?: WorkoutPreview; issue?: string; account?: MemberAccount; duplicate?: boolean }>(
+    '/api/life', 'POST', () => ({ action, requestId }), undefined, quiet).then(result => result || undefined);
+}
+
+export async function deleteMemberAccount(password: string) {
+  const response = await fetch('/api/session', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'delete-account', password }),
+  });
+  if (!response.ok) return (await response.json()).error as string;
+  setAccount(null);
+  notifyOtherTabs();
+}
+
+export function sendMemberChat<T extends object>(payload: object, signal: AbortSignal, onStage: (stage: BanaStage) => void) {
+  return accountWrite<T>('/api/bana', 'POST', () => payload, signal, false, onStage);
+}
+
 function subscribeDate(callback: () => void) {
   const timer = window.setInterval(callback, 30_000);
   window.addEventListener('focus', callback);
@@ -145,12 +194,12 @@ function subscribeDate(callback: () => void) {
   };
 }
 
-export function useToday() {
-  return useSyncExternalStore(subscribeDate, localDay, () => '');
+export function useToday(timeZone?: string) {
+  return useSyncExternalStore(subscribeDate, () => localDay(timeZone), () => '');
 }
 
-export function useLocalMinute() {
-  return useSyncExternalStore(subscribeDate, localMinute, () => 0);
+export function useLocalMinute(timeZone?: string) {
+  return useSyncExternalStore(subscribeDate, () => localMinute(timeZone), () => 0);
 }
 
 export function useOnline() {

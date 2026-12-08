@@ -2,7 +2,8 @@ import { ArrowRight, ArrowUp, CalendarDays, Check, Ellipsis, History, MessageSqu
 import { motion } from 'motion/react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { ChatEntry, ScheduleProposal } from '../lib/bana';
-import { clock } from '../lib/plan';
+import type { BanaStage } from '../lib/bana-stream';
+import { clock, formatDay, formatDuration } from '../lib/plan';
 import { BanaOrb, type OrbPhase } from './bana-orb';
 import { GlassButton, GlassSurface } from './glass';
 import { layoutSpring, timing } from './member-motion';
@@ -27,11 +28,15 @@ interface ChatMessageProps {
   sample?: boolean;
   processing?: boolean;
   onDecision: (proposal: ScheduleProposal, apply: boolean) => void;
-  onUndo: () => void;
+  onUndo: (day: string) => void;
+  taskSaved?: boolean;
+  onSaveTasks?: (id: string) => Promise<boolean>;
 }
 
-export function ChatMessage({ entry, decision, canUndo, sample, processing, onDecision, onUndo }: ChatMessageProps) {
+export function ChatMessage({ entry, decision, canUndo, sample, processing, onDecision, onUndo, taskSaved, onSaveTasks }: ChatMessageProps) {
   const draft = entry.proposal;
+  const taskDraft = entry.taskDraft;
+  const [savingTasks, setSavingTasks] = useState(false);
   return (
     <motion.div className={`chat-message message-${entry.role}`} layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
       transition={{ layout: layoutSpring, duration: timing.hover, ease: timing.ease }}>
@@ -53,7 +58,7 @@ export function ChatMessage({ entry, decision, canUndo, sample, processing, onDe
             {decision ? (
               <div className="proposal-result" role="status">
                 {decision === 'applied' && <Check size={15} aria-hidden="true" />}{decision === 'applied' && !sample ? 'Đã áp dụng vào lịch trình' : finished[decision]}
-                {canUndo && decision === 'applied' && <GlassButton disabled={processing} onClick={onUndo}><RotateCcw size={13} />Hoàn tác</GlassButton>}
+                {canUndo && decision === 'applied' && <GlassButton disabled={processing} onClick={() => onUndo(draft.day)}><RotateCcw size={13} />Hoàn tác</GlassButton>}
               </div>
             ) : (
               <div className="proposal-actions">
@@ -63,6 +68,17 @@ export function ChatMessage({ entry, decision, canUndo, sample, processing, onDe
             )}
           </div>
         )}
+        {taskDraft && <div className="schedule-proposal">
+          <ul>{taskDraft.tasks.map((task, index) => <li key={index}><strong>{task.title}</strong>
+            <span>{formatDay(task.day)} · {task.start === undefined ? 'Giờ linh hoạt' : clock(task.start)}
+              {' · '}{task.duration ? formatDuration(task.duration) : 'Chưa có thời lượng'}
+              {task.deadline !== undefined && ` · Trước ${clock(task.deadline)}`}</span></li>)}</ul>
+          {taskSaved ? <a className="glass-button" href={`#lich-trinh?ngay=${taskDraft.tasks[0].day}`}>Mở TimeLife</a> :
+            onSaveTasks && <GlassButton disabled={processing || savingTasks} className="button-bright" onClick={async () => {
+              setSavingTasks(true);
+              try { await onSaveTasks(taskDraft.id); } finally { setSavingTasks(false); }
+            }}>{savingTasks ? 'Đang lưu…' : 'Lưu các công việc'}</GlassButton>}
+        </div>}
       </div>
     </motion.div>
   );
@@ -82,12 +98,13 @@ interface ChatProps {
   phase: OrbPhase;
   entries: ChatEntry[];
   decisions: Record<string, Result>;
-  undoId?: string;
+  undoIds: readonly string[];
   day: string;
   threadKey: string;
   sample: boolean;
   apiConnected: boolean;
   pending: boolean;
+  stage?: BanaStage;
   otherRequest: boolean;
   initialPrompt?: string;
   quickPrompt?: string;
@@ -103,13 +120,15 @@ interface ChatProps {
   };
   onSend: (text: string) => void;
   onDecision: ChatMessageProps['onDecision'];
-  onUndo: () => void;
+  onUndo: (day: string) => void;
   onClear: () => void;
+  savedTaskDrafts?: Record<string, number>;
+  onSaveTasks?: (id: string) => Promise<boolean>;
 }
 
 export function BanaChat({
-  phase, entries, decisions, undoId, day, threadKey, sample, apiConnected, initialPrompt, quickPrompt, unavailable, pending, otherRequest,
-  workspace, onStop, onRetry, onSend, onDecision, onUndo, onClear,
+  phase, entries, decisions, undoIds, day, threadKey, sample, apiConnected, initialPrompt, quickPrompt, unavailable, pending, otherRequest, stage,
+  workspace, onStop, onRetry, onSend, onDecision, onUndo, onClear, savedTaskDrafts, onSaveTasks,
 }: ChatProps) {
   const [input, setInput] = useState(initialPrompt ?? '');
   const [tray, setTray] = useState<'prompts' | 'menu' | 'history'>();
@@ -239,10 +258,12 @@ export function BanaChat({
               const area = event.currentTarget;
               stickToLatest.current = area.scrollHeight - area.scrollTop - area.clientHeight < 72;
             }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: timing.hover }}>
-            {entries.map(entry => <ChatMessage key={entry.id} entry={entry} decision={entry.proposal && decisions[entry.proposal.id]} canUndo={entry.proposal?.id === undoId}
+            {entries.map(entry => <ChatMessage key={entry.id} entry={entry} decision={entry.proposal && decisions[entry.proposal.id]} canUndo={Boolean(entry.proposal && undoIds.includes(entry.proposal.id))}
+              taskSaved={Boolean(entry.taskDraft && savedTaskDrafts?.[entry.taskDraft.id])} onSaveTasks={onSaveTasks}
               sample={sample} processing={blocked}
               onDecision={onDecision} onUndo={onUndo} />)}
-            {busy && <div className="chat-thinking" aria-hidden="true"><Sparkle size={15} />Đang xem lịch…</div>}
+            {busy && <div className="chat-thinking" aria-hidden="true"><Sparkle size={15} />
+              {stage === 'saving' ? 'Đang đồng bộ lịch…' : stage === 'checking' ? 'Đang kiểm tra phương án…' : 'Đang hiểu yêu cầu…'}</div>}
           </motion.div>
         ) : (
           <motion.div key="intro" className="chat-intro" initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: timing.hover }}>
@@ -281,7 +302,7 @@ export function BanaChat({
           {prompts.map(({ label, text }) => <GlassButton key={text} onClick={() => choosePrompt(text)}>{label}</GlassButton>)}
         </div>}
         {workspace && sample && <p className="conversation-demo">Lịch mẫu · Lưu trên thiết bị này</p>}
-        {apiConnected && <details className="conversation-demo"><summary>Quyền riêng tư</summary><p>Dịch vụ BANA nhận tin nhắn, ngày và các khung giờ đã ẩn danh để đưa ra đề xuất.</p></details>}
+        {apiConnected && <details className="conversation-demo"><summary>Quyền riêng tư</summary><p>Dịch vụ AI nhận tin nhắn, một phần hội thoại gần đây, khung lịch và các lựa chọn chương trình bạn cho phép dùng. Đổi quyền trong hồ sơ.</p></details>}
         {otherRequest && <p className="conversation-demo" role="status">BANA đang trả lời ở cuộc trò chuyện khác.</p>}
         <span className="sr-only" role="status">{phaseLabels[orbPhase] ?? (pending ? 'Đang gửi tin nhắn' : '')}</span>
       </div>

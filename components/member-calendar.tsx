@@ -1,220 +1,150 @@
-import { BriefcaseBusiness, ChevronLeft, ChevronRight, Clock3, History, Plus, RotateCcw, Sparkles } from 'lucide-react';
+import { BriefcaseBusiness, ChevronDown, RotateCcw, Sparkles } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { ChangeRecord } from '../lib/member-data';
-import {
-  activityKind, activityKinds, canEditActivity, clock, firstOfMonth, formatDay, formatDuration, formatMonth,
-  isWorkActivity, monthDays, ordered, protectedSlots, shiftDay, shiftMonth, type Activity, type ActivityDraft, type ActivityKind, type DayPlan,
-} from '../lib/plan';
+import type { ActivityFeedback } from '../lib/life-data';
+import { activityKind, canEditActivity, clock, minutesOf, validDay, type Activity, type ActivityDraft, type Habit } from '../lib/plan';
+import { usesWorkBlock, type WorkBlock } from '../lib/work-block';
 import { GlassButton, GlassSurface } from './glass';
+import { TaskList } from './member-details';
 import { NextActivity } from './next-activity';
-
-const weekdays = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
+import styles from './member-calendar.module.css';
 
 interface CalendarProps {
   day: string;
   today: string;
   activities: Activity[];
-  plannedDays: ReadonlySet<string>;
+  habits: Habit[];
+  availability: [number, number][];
   changed: readonly string[];
   hasUndo: boolean;
   history: ChangeRecord[];
   minute: number;
-  protectedTime?: readonly [number, number];
   editId?: string | null;
-  planOn: (day: string) => DayPlan;
+  feedback?: Record<string, ActivityFeedback>;
+  onFeedback?: (id: string, status: ActivityFeedback['status']) => Promise<void>;
   onDay: (day: string) => void;
   onToggle: (id: string) => void;
   onUndo: () => void;
-  onSave: (draft: ActivityDraft, activity?: Activity) => Promise<string | undefined>;
+  onSave: (draft: ActivityDraft, activity: Activity) => Promise<string | undefined>;
+  onSaveWork: (work: WorkBlock) => Promise<string | undefined>;
   onRemove: (id: string) => void;
   onLock: (id: string) => void;
   onSkip: (id: string) => void;
 }
 
-function toMinutes(value: string) {
-  const [hour, minute] = value.split(':').map(Number);
-  return hour * 60 + minute;
-}
-
-interface ActivityEditorProps extends Pick<CalendarProps, 'onSave'> {
-  activity?: Activity;
-  initialKind: ActivityKind;
-  onClose: () => void;
-}
-
-function ActivityEditor({ activity, initialKind, onSave, onClose }: ActivityEditorProps) {
+function ScheduleEditor({ activity, allowAdjustment, onSave, onSaveWork, onClose }: Pick<CalendarProps, 'onSave' | 'onSaveWork'> & {
+  activity?: Activity; allowAdjustment: boolean; onClose: () => void;
+}) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [kind, setKind] = useState(activity ? activityKind(activity) : initialKind);
-  const titleRef = useRef<HTMLInputElement>(null);
-  const canFlex = kind === 'work' || kind === 'focus';
+  const form = useRef<HTMLFormElement>(null);
+  const titleField = useRef<HTMLInputElement>(null);
+  const optimize = !activity || allowAdjustment && usesWorkBlock(activity);
+
   useEffect(() => {
-    const field = titleRef.current;
-    field?.focus({ preventScroll: true });
-    field?.scrollIntoView({ block: 'nearest' });
-  }, []);
+    if (!activity) return;
+    titleField.current?.focus({ preventScroll: true });
+    titleField.current?.scrollIntoView({ block: 'nearest' });
+  }, [activity]);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     const values = new FormData(event.currentTarget);
     const title = String(values.get('title') ?? '').trim();
-    const start = toMinutes(String(values.get('start') ?? ''));
-    const end = toMinutes(String(values.get('end') ?? ''));
+    const start = minutesOf(String(values.get('start') ?? ''));
+    const end = minutesOf(String(values.get('end') ?? ''));
+    if (!title || start === undefined || end === undefined || start >= end) {
+      setError('Nhập tên và chọn giờ kết thúc sau giờ bắt đầu.');
+      return;
+    }
+    setError('');
     setBusy(true);
-    const issue = await onSave({ title, start, end, kind, flexible: canFlex && values.has('flexible') }, activity);
-    setBusy(false);
-    if (issue) setError(issue);
-    else onClose();
+    try {
+      const issue = activity && !optimize
+        ? await onSave({ title, start, end, kind: activityKind(activity), flexible: Boolean(activity.window) }, activity)
+        : await onSaveWork({ title, start, end, edit: activity && {
+          id: activity.id, title: activity.title, start: activity.start, duration: activity.duration,
+        } });
+      if (issue) setError(issue);
+      else if (activity) onClose();
+      else {
+        form.current?.reset();
+        titleField.current?.focus();
+      }
+    } finally {
+      setBusy(false);
+    }
   }
-  return (
-    <form id="schedule-editor" className="calendar-editor" onSubmit={submit}>
-      <label className="event-title">Tên hoạt động<input ref={titleRef} name="title" maxLength={80} required defaultValue={activity?.title} /></label>
-      {!activity?.category && <label className="event-kind">Loại hoạt động<select value={kind} onChange={event => setKind(event.target.value as ActivityKind)}>
-        {Object.entries(activityKinds).map(([value, { label }]) => <option key={value} value={value}>{label}</option>)}
-      </select></label>}
-      <label>Bắt đầu<input name="start" type="time" required defaultValue={activity ? clock(activity.start) : undefined} /></label>
-      <label>Kết thúc<input name="end" type="time" required defaultValue={activity ? clock(activity.start + activity.duration) : undefined} /></label>
-      {canFlex && <label className="event-flexible">
-        <input name="flexible" type="checkbox" defaultChecked={Boolean(activity?.window)} />
-        <span>Cho phép BANA dời khung giờ khi có lịch trùng</span>
-      </label>}
-      <div className="event-actions"><GlassButton onClick={onClose} disabled={busy}>Hủy</GlassButton><GlassButton className="button-bright" type="submit" disabled={busy}>{busy ? 'Đang lưu…' : 'Lưu hoạt động'}</GlassButton></div>
-      {error && <p role="alert">{error}</p>}
+
+  return <GlassSurface className={styles.entry} aria-labelledby="schedule-editor-title">
+    <h2 id="schedule-editor-title"><BriefcaseBusiness size={19} aria-hidden="true" />
+      {activity ? optimize ? 'Sửa công việc' : 'Sửa hoạt động' : 'Thêm công việc'}
+    </h2>
+    <form ref={form} className={styles.form} onSubmit={submit}>
+      <label className={styles.titleField}>{activity && !optimize ? 'Tên hoạt động' : 'Công việc'}
+        <input ref={titleField} name="title" maxLength={80} placeholder={activity ? undefined : 'Họp nhóm'} required defaultValue={activity?.title} />
+      </label>
+      <label>Từ giờ<input name="start" type="time" required defaultValue={activity ? clock(activity.start) : undefined} /></label>
+      <label>Đến giờ<input name="end" type="time" required defaultValue={activity ? clock(activity.start + activity.duration) : undefined} /></label>
+      <div className={styles.formActions}>
+        {activity && <GlassButton onClick={onClose} disabled={busy}>Hủy</GlassButton>}
+        <GlassButton className="button-bright" type="submit" disabled={busy}>
+          {optimize && <Sparkles size={15} aria-hidden="true" />}
+          {busy ? 'Đang lưu…' : optimize ? 'Lưu và xếp lịch' : 'Lưu thay đổi'}
+        </GlassButton>
+      </div>
+      {error && <p className={styles.error} role="alert">{error}</p>}
     </form>
-  );
+  </GlassSurface>;
 }
 
-type AgendaProps = Omit<CalendarProps, 'plannedDays' | 'onDay' | 'planOn'> & { workOnly: boolean; onFilter: (workOnly: boolean) => void };
+export function MemberCalendar({ day, today, activities, habits, availability, changed, minute, history, hasUndo, editId, feedback, onFeedback, onDay, onToggle, onUndo,
+  onSave, onSaveWork, onRemove, onLock, onSkip }: CalendarProps) {
+  const [editor, setEditor] = useState(() => activities.find(activity => activity.id === editId && canEditActivity(activity)));
+  const moved = history.filter(record => !record.undone).flatMap(record => record.proposal.changes.flatMap(change =>
+    change.before && change.before.start !== change.after.start && activities.some(item => item.id === change.after.id && item.start === change.after.start)
+      ? [change.after.id] : []));
 
-function CalendarAgenda({ activities, day, today, changed, hasUndo, history, minute, protectedTime, editId, workOnly, onFilter, onToggle, onSave, onRemove, onUndo, onLock, onSkip }: AgendaProps) {
-  const [editor, setEditor] = useState<{ initialKind: ActivityKind; activity?: Activity } | undefined>(() => {
-    const item = activities.find(activity => activity.id === editId && canEditActivity(activity));
-    return item ? { initialKind: activityKind(item), activity: item } : undefined;
-  });
-  const workMinutes = activities.filter(item => !item.skipped && isWorkActivity(item)).reduce((sum, activity) => sum + activity.duration, 0);
-  const moved = history.filter(record => !record.undone).flatMap(record => record.proposal.changes.flatMap(change => change.before &&
-    activities.some(item => item.id === change.after.id && item.start === change.after.start) ? [change.after.id] : []));
-  const sleep = activities.find(item => item.id === 'sleep');
-  const sleepTime = sleep ? [sleep.start, (sleep.start + sleep.duration) % 1440] as const : undefined;
-  const slots = ordered([...activities.filter(item => !item.skipped), ...protectedSlots(sleepTime ?? [1350, 420]), ...protectedSlots(protectedTime)]);
-  const buffers: string[] = [];
-  let end = day === today ? minute : 0;
-  for (const slot of slots) {
-    if (end > 0 && slot.start - end >= 30 && buffers.length < 2) buffers.push(`${clock(end)} – ${clock(slot.start)}`);
-    end = Math.max(end, slot.start + slot.duration);
-  }
-  return (
-    <div className="calendar-agenda">
+  return <div className={styles.page}>
+    <header className={styles.heading}>
+      <h1 className="page-title">Lịch trình</h1>
+      <div className={styles.dateControls}>
+        {day !== today && <GlassButton onClick={() => onDay(today)}>Hôm nay</GlassButton>}
+        <label><span className="sr-only">Ngày trong lịch trình</span>
+          <input type="date" value={day} onChange={event => { if (validDay(event.target.value)) onDay(event.target.value); }} />
+        </label>
+      </div>
+    </header>
+    {(day >= today || editor) && <ScheduleEditor key={editor?.id ?? 'new'} activity={editor} allowAdjustment={day >= today}
+      onSave={onSave} onSaveWork={onSaveWork} onClose={() => setEditor(undefined)} />}
+    <div className={styles.agenda}>
       <NextActivity full day={day} today={today} minute={minute} activities={activities} changed={changed} moved={moved}
-        onToggle={onToggle} onRemove={onRemove} workOnly={workOnly} onLock={onLock} onSkip={onSkip}
-        onEdit={activity => setEditor({ initialKind: activityKind(activity), activity })}
-        actions={<GlassButton className="calendar-add" onClick={() => setEditor(editor && !editor.activity ? undefined : { initialKind: workOnly ? 'work' : 'personal' })}
-          aria-expanded={Boolean(editor && !editor.activity)} aria-controls={editor ? 'schedule-editor' : undefined}>
-          <Plus size={16} aria-hidden="true" /> {workOnly ? 'Thêm công việc' : 'Thêm lịch'}
-        </GlassButton>}
-        tools={<div className="agenda-tools">
-          <div className="agenda-filter" role="group" aria-label="Lọc lịch theo loại">
-            <button type="button" aria-pressed={!workOnly} onClick={() => onFilter(false)}>Tất cả</button>
-            <button type="button" aria-pressed={workOnly} onClick={() => onFilter(true)}>Công việc</button>
-          </div>
-          <p className="agenda-work-total" aria-live="polite"><BriefcaseBusiness size={15} aria-hidden="true" />{formatDuration(workMinutes)} làm việc</p>
-        </div>}
-        editor={editor && <ActivityEditor key={editor.activity?.id ?? 'new'} {...editor} onSave={async (draft, current) => {
-          const issue = await onSave(draft, current);
-          if (!issue && draft.kind === 'personal' && workOnly) onFilter(false);
-          return issue;
-        }} onClose={() => setEditor(undefined)} />} />
-      <div className="calendar-footer">
-        <a className="calendar-bana glass-button" href={`#bana?ngay=${day}`}><Sparkles size={15} aria-hidden="true" /> Hỏi BANA về ngày này</a>
-        {hasUndo && <GlassButton onClick={onUndo}><RotateCcw size={15} aria-hidden="true" />Hoàn tác điều chỉnh của BANA</GlassButton>}
-      </div>
-      {day >= today && buffers.length > 0 && <p className="calendar-buffer"><Clock3 size={15} aria-hidden="true" />Khoảng trống còn lại <strong>{buffers.join(' · ')}</strong></p>}
-      <details className="glass-surface calendar-history">
-        <summary><History size={16} aria-hidden="true" /> Lịch sử điều chỉnh của BANA</summary>
-        {history.length ? <ul>{history.map(({ at, proposal, undone }) => (
-          <li key={proposal.id}>
-            <strong>{undone ? 'Đã hoàn tác' : 'Đã áp dụng'} · {new Intl.DateTimeFormat('vi-VN', { timeStyle: 'short', timeZone: 'Asia/Ho_Chi_Minh' }).format(at)}</strong>
-            <ul>{proposal.changes.map(({ before, after }) => <li key={after.id}>{after.title} · {before && `${clock(before.start)} → `}{clock(after.start)}</li>)}</ul>
-          </li>
-        ))}</ul> : <p>Ngày này chưa có điều chỉnh nào từ BANA.</p>}
-      </details>
+        onToggle={onToggle} onRemove={onRemove} onEdit={setEditor} onLock={onLock} onSkip={onSkip} feedback={feedback} onFeedback={onFeedback} />
     </div>
-  );
-}
-
-function weekStart(day: string) {
-  const weekday = new Date(`${day}T12:00:00Z`).getUTCDay();
-  return shiftDay(day, -((weekday + 6) % 7));
-}
-
-export function MemberCalendar({ day, today, plannedDays, planOn, onDay, ...agenda }: CalendarProps) {
-  const [browsing, setBrowsing] = useState<{ forDay: string; month: string }>();
-  const [workOnly, setWorkOnly] = useState(false);
-  const [weekly, setWeekly] = useState(false);
-  const month = browsing?.forDay === day ? browsing.month : firstOfMonth(day);
-  function navigateMonth(offset: number) {
-    setBrowsing({ forDay: day, month: shiftMonth(month, offset) });
-  }
-  function chooseDate(date: string) {
-    setBrowsing(undefined);
-    setWeekly(false);
-    onDay(date);
-  }
-  return (
-    <>
-      <div className="calendar-page-heading">
-        <h1 className="page-title">Lịch trình</h1>
-        <div className="agenda-filter" role="group" aria-label="Chế độ lịch">
-          <button type="button" aria-pressed={!weekly} onClick={() => setWeekly(false)}>Ngày</button>
-          <button type="button" aria-pressed={weekly} onClick={() => setWeekly(true)}>Tuần</button>
-        </div>
+    <div className={styles.actions}>
+      <a className="glass-button" href={`#bana?ngay=${day}`}><Sparkles size={15} aria-hidden="true" /> Hỏi BANA</a>
+      {hasUndo && day >= today && <GlassButton onClick={onUndo}><RotateCcw size={15} aria-hidden="true" /> Hoàn tác lần xếp lịch gần nhất</GlassButton>}
+    </div>
+    {(habits.length > 0 || history.length > 0 || availability.length > 0) && <details className={`glass-surface ${styles.details}`}>
+      <summary>Chi tiết trong ngày<ChevronDown size={16} aria-hidden="true" /></summary>
+      <div className={styles.detailContent}>
+        {availability.length > 0 && <p>Giờ trống · {availability.map(([from, to]) => `${clock(from)} – ${to === 1440 ? '24:00' : clock(to)}`).join(' · ')}</p>}
+        {habits.length > 0 && <>
+          <h2>Thực hành linh hoạt</h2>
+          {day <= today ? <TaskList tasks={habits} onToggle={onToggle} /> : <ul>{habits.map(habit => <li key={habit.id}>{habit.title}</li>)}</ul>}
+          <a className="schedule-link" href={`#suc-khoe?ngay=${day}`}>Xem chương trình tuần</a>
+        </>}
+        {history.length > 0 && <section className={styles.history}>
+          <h2>Lịch sử xếp lịch</h2>
+          <ul>{history.map(({ proposal, undone }) => <li key={proposal.id}>
+            <strong>{undone ? 'Đã hoàn tác' : 'Đã áp dụng'}</strong>
+            <ul>{proposal.changes.map(({ before, after }) => <li key={after.id}>
+              {after.title} · {before && `${clock(before.start)} → `}{clock(after.start)}
+            </li>)}</ul>
+          </li>)}</ul>
+        </section>}
       </div>
-      {weekly ? <GlassSurface className="week-panel" aria-labelledby="week-title">
-        <div className="calendar-heading">
-          <h2 id="week-title">{formatDay(weekStart(day))} – {formatDay(shiftDay(weekStart(day), 6), true)}</h2>
-          <div className="calendar-controls">
-            <button className="icon-plain" type="button" aria-label="Tuần trước" onClick={() => onDay(shiftDay(day, -7))}><ChevronLeft size={19} /></button>
-            <button className="icon-plain" type="button" aria-label="Tuần sau" onClick={() => onDay(shiftDay(day, 7))}><ChevronRight size={19} /></button>
-          </div>
-        </div>
-        <div className="week-grid">
-          {weekdays.map((label, index) => {
-            const date = shiftDay(weekStart(day), index);
-            const items = ordered(planOn(date).activities.filter(item => !item.skipped));
-            return <button className="week-day" key={label} type="button" aria-current={date === today ? 'date' : undefined} onClick={() => chooseDate(date)}>
-              <strong>{label} <time dateTime={date}>{date.slice(8)}/{date.slice(5, 7)}</time></strong>
-              {items.slice(0, 3).map(item => <span key={item.id}><time>{clock(item.start)}</time> {item.title}</span>)}
-              {!items.length && <small>Đang trống</small>}
-              {items.length > 3 && <small>+{items.length - 3} hoạt động</small>}
-            </button>;
-          })}
-        </div>
-      </GlassSurface> : <div className="calendar-layout">
-        <GlassSurface className="calendar-panel" aria-labelledby="calendar-month">
-          <header className="calendar-heading">
-            <h2 id="calendar-month" aria-live="polite">{formatMonth(month)}</h2>
-            <div className="calendar-controls">
-              <GlassButton onClick={() => chooseDate(today)}>Hôm nay</GlassButton>
-              <button type="button" className="icon-plain" aria-label="Tháng trước" onClick={() => navigateMonth(-1)}><ChevronLeft size={19} /></button>
-              <button type="button" className="icon-plain" aria-label="Tháng sau" onClick={() => navigateMonth(1)}><ChevronRight size={19} /></button>
-            </div>
-          </header>
-          <div className="calendar-grid">
-            {weekdays.map(label => <span className="calendar-weekday" aria-hidden="true" key={label}>{label}</span>)}
-            {monthDays(month).map(date => {
-              const planned = plannedDays.has(date);
-              return (
-                <button key={date} type="button" className="calendar-day" data-outside={firstOfMonth(date) !== month || undefined}
-                  onClick={() => chooseDate(date)} aria-label={`${formatDay(date, true)}${planned ? ', có hoạt động' : ''}`}
-                  aria-pressed={date === day} aria-current={date === today ? 'date' : undefined}>
-                  {Number(date.slice(-2))}{planned && <i aria-hidden="true" />}
-                </button>
-              );
-            })}
-          </div>
-        </GlassSurface>
-        <CalendarAgenda key={`${day}:${agenda.editId ?? ''}`} day={day} today={today} workOnly={workOnly} onFilter={setWorkOnly} {...agenda} />
-      </div>}
-    </>
-  );
+    </details>}
+  </div>;
 }

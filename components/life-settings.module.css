@@ -1,0 +1,32 @@
+.panel { --radius: 17px; padding: 0 15px; min-width: 0; }
+.panel > summary, .more > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 45px; cursor: pointer; list-style: none; font-weight: 620; }
+.panel > summary::-webkit-details-marker, .more > summary::-webkit-details-marker { display: none; }
+.panel > summary > svg, .more > summary > svg { flex-shrink: 0; }
+.panel[open] > summary > svg, .more[open] > summary > svg { rotate: 180deg; }
+.panelContent { display: grid; gap: 13px; padding: 0 0 15px; }
+.form { display: grid; gap: 10px; min-width: 0; margin: 0; }
+.form fieldset { min-width: 0; }
+.form legend { margin-bottom: 7px; color: #e9eef7; font-weight: 600; }
+.fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr)); align-items: start; gap: 9px; }
+.form label:not(.toggle) { display: grid; min-width: 0; gap: 4px; color: #cfd9eb; font-size: 12px; }
+.form :is(input, select, textarea):not([type='checkbox']) { width: 100%; min-width: 0; min-height: 39px; padding: 7px 9px; border: 1px solid #dbe5fa3b; border-radius: 8px; background: #11141c9c; color: #f1f4fb; font-size: 14px; }
+.form select[multiple] { min-height: 70px; }
+.toggles { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.toggle { display: flex; align-items: start; gap: 7px; padding: 4px 0; font-size: 12px; color: #d1dbec; }
+.toggle input { margin-top: 2px; accent-color: #ced9ec; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.form :is(.actions, .more) { grid-column: 1 / -1; }
+.form p { font-size: 12px; color: #c6d1e5; }
+.more { border-top: 1px solid #dbe5fa25; }
+.items { display: grid; gap: 7px; }
+.item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 7px; border: 1px solid #dbe5fa25; border-radius: 9px; padding: 7px 10px; font-size: 13px; }
+.item strong { overflow-wrap: anywhere; }
+.item small { display: block; color: #c3cde0; margin-top: 3px; }
+.item .actions button { min-height: 33px; padding-inline: 7px; font-size: 11px; }
+.status { margin: 0; color: #cbd6e8; font-size: 12px; }
+.warning { color: #ffd4d7; font-size: 12px; }
+.summary { display: grid; gap: 6px; border-radius: 10px; padding: 9px 12px; background: #101720a0; font-size: 12px; }
+.summary ul { display: grid; gap: 3px; }
+.summary time { margin-right: 6px; color: #d1def2; font-variant-numeric: tabular-nums; }
+.weekdays input { accent-color: #c9d6eb; }
+@media (max-width: 600px) { .form :is(input, select, textarea):not([type='checkbox']) { font-size: 16px; } }

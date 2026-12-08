@@ -1,4 +1,4 @@
-export async function readJson(request: Request, limit: number): Promise<{ value?: unknown; tooLarge?: true }> {
+export async function readJson(request: Request | Response, limit: number): Promise<{ value?: unknown; tooLarge?: true }> {
   if (Number(request.headers.get('content-length')) > limit) return { tooLarge: true };
   const reader = request.body?.getReader();
   if (!reader) return {};

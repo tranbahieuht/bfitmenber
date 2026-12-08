@@ -1,53 +1,83 @@
-import { applyProposal, type ScheduleProposal } from './bana';
+import { applyProposal, sameActivity, type ScheduleProposal } from './bana';
 import { autonomyOf, planFor, type MemberState } from './member-data';
-import { ordered } from './plan';
+import { ordered, overlaps, isProtected, protectedSlots, type DayPlan } from './plan';
+import { nextDayRestCarry } from './onboarding';
+import { unavailableSlots } from './timelife';
 
 export function allowsAutomaticChange(member: MemberState, draft: ScheduleProposal) {
   const mode = autonomyOf(member);
   if (mode === 'manual') return false;
   if (draft.minor) return true;
   return mode === 'adaptive' && draft.changes.every(({ before, after }) =>
-    before && before.window && !before.locked && before.category !== 'recovery' && before.duration === after.duration);
+    before && before.window && !before.locked && before.category !== 'recovery' && before.duration === after.duration && before.content === after.content);
 }
 
 export type ProposalDecision = 'applied' | 'dismissed' | 'stale' | 'duplicate';
 
-export function decideSchedule(member: MemberState, draft: ScheduleProposal, accept: boolean, today: string, now: number): { state: MemberState; decision: ProposalDecision } {
-  if (member.decisions[draft.id]) return { state: member, decision: 'duplicate' };
-  const plan = accept ? applyProposal(planFor(member, draft.day, today), draft, member.protectedTime) : undefined;
-  const decision = !accept ? 'dismissed' : plan ? 'applied' : 'stale';
-  const decisions: MemberState['decisions'] = { ...member.decisions, [draft.id]: decision };
-  if (!plan) return { state: { ...member, decisions }, decision };
+export function recordSchedule(member: MemberState, draft: ScheduleProposal, plan: DayPlan, at: number): MemberState {
   return {
-    decision,
-    state: {
-      ...member, decisions,
-      days: { ...member.days, [draft.day]: plan },
-      undo: { ...member.undo, [draft.day]: draft },
-      history: [{ proposal: draft, at: now }, ...(member.history ?? [])],
-    },
+    ...member,
+    decisions: { ...member.decisions, [draft.id]: 'applied' },
+    days: { ...member.days, [draft.day]: plan },
+    undo: { ...member.undo, [draft.day]: draft },
+    history: [{ proposal: draft, at }, ...(member.history ?? [])],
   };
 }
 
+function validateSchedule(member: MemberState, draft: ScheduleProposal, today: string) {
+  const plan = planFor(member, draft.day, today);
+  const carry = unavailableSlots(member, draft.day, today);
+  const frames = draft.workFrames;
+  if (!frames) return applyProposal(plan, draft, member.protectedTime, carry);
+  if (!frames.before.every(frame => plan.activities.some(item => sameActivity(item, frame)))) return undefined;
+  const effective = { ...plan, activities: plan.activities.filter(item => !frames.before.some(frame => frame.id === item.id)) };
+  const updated = applyProposal(effective, draft, member.protectedTime, carry);
+  if (!updated) return undefined;
+  const activities = ordered([...updated.activities, ...frames.after]);
+  const active = activities.filter(item => !item.skipped);
+  return active.some((item, index) => index > 0 && overlaps(item, active[index - 1])) ? undefined : { ...updated, activities };
+}
+
+export function decideSchedule(member: MemberState, draft: ScheduleProposal, accept: boolean, today: string, now: number, elapsed = false): { state: MemberState; decision: ProposalDecision } {
+  if (member.decisions[draft.id]) return { state: member, decision: 'duplicate' };
+  const plan = accept && !elapsed && draft.day >= today ? validateSchedule(member, draft, today) : undefined;
+  const decision = !accept ? 'dismissed' : plan ? 'applied' : 'stale';
+  return { decision, state: plan ? recordSchedule(member, draft, plan, now)
+    : { ...member, decisions: { ...member.decisions, [draft.id]: decision } } };
+}
+
 export function reverseSchedule(member: MemberState, day: string, today: string): { state: MemberState; draft?: ScheduleProposal; error?: string } {
+  if (day < today) return { state: member, error: 'Lịch đã qua được giữ nguyên trong hành trình.' };
   const draft = member.undo[day];
   if (!draft) return { state: member, error: 'Chưa có thay đổi nào để hoàn tác.' };
   const current = planFor(member, day, today);
-  const activities = [...current.activities];
+  const frames = draft.workFrames;
+  if (frames?.after.some(frame => !current.activities.some(item => item.id === frame.id && sameActivity(item, frame)))) {
+    return { state: member, error: 'Khung làm việc đã được cập nhật. Hãy kiểm tra lịch hiện tại.' };
+  }
+  const activities = current.activities.filter(item => !frames?.after.some(frame => frame.id === item.id));
+  const protection = [...protectedSlots(member.protectedTime), ...nextDayRestCarry(member, day)];
   for (const { before, after } of draft.changes) {
     const index = activities.findIndex(item => item.id === after.id);
     const item = activities[index];
-    if (!item || item.start !== after.start || item.duration !== after.duration || (item.locked && !after.locked) || (!before && item.completed)) {
+    if (!item || item.start !== after.start || item.duration !== after.duration || item.content !== after.content || item.title !== after.title ||
+      (item.locked && !after.locked) || isProtected(item) || item.skipped || item.completed) {
       return { state: member, error: 'Hoạt động đã thay đổi hoặc được đánh dấu hoàn thành.' };
     }
     if (before) {
       const window = JSON.stringify(item.window) === JSON.stringify(after.window) ? before.window : item.window;
-      activities[index] = { ...item, start: before.start, duration: before.duration, window };
+      if (protection.some(slot => overlaps(before, slot))) {
+        return { state: member, error: 'Khung giờ cũ hiện được bảo vệ.' };
+      }
+      activities[index] = { ...item, ...before, window };
     } else {
       activities.splice(index, 1);
     }
   }
-  const restored = ordered(activities);
+  if (frames?.before.some(frame => protection.some(slot => overlaps(frame, slot)) || activities.some(item => item.id === frame.id))) {
+    return { state: member, error: 'Khung làm việc cũ đã thay đổi hoặc hiện được bảo vệ.' };
+  }
+  const restored = ordered([...activities, ...(frames?.before ?? [])]);
   const active = restored.filter(item => !item.skipped);
   if (active.some((item, index) => index > 0 && active[index - 1].start + active[index - 1].duration > item.start)) {
     return { state: member, error: 'Khung giờ cũ hiện trùng với một hoạt động khác.' };
