@@ -4,9 +4,10 @@ import type { ChatEntry } from '../../../lib/bana';
 import { allowsAutomaticChange, decideSchedule } from '../../../lib/member-actions';
 import { localDay, localMinute } from '../../../lib/plan';
 import { actionFingerprint, allowAccountAction, authorizedOrigin, cookieName, findAccount, receiptFor, saveState } from '../../../lib/server/accounts';
+import { AccountStorageUnavailable } from '../../../lib/server/account-storage';
 import { replyToMember } from '../../../lib/server/bana-service';
 import { chatThreadSchema, dateSchema } from '../../../lib/server/member-schema';
-import { readJson } from '../../../lib/server/http';
+import { readJson, storageUnavailable, withAccountStorage } from '../../../lib/server/http';
 import { lifeTimeZone } from '../../../lib/life-data';
 import { addNotices } from '../../../lib/life-notices';
 import { runLifeAction } from '../../../lib/server/life-service';
@@ -18,10 +19,10 @@ const schema = z.object({ accountId: z.uuid(), entryId: z.uuid(), thread: chatTh
   day: dateSchema, message: z.string().trim().min(1).max(500) });
 const headers = { 'Cache-Control': 'no-store' };
 
-export async function POST(request: NextRequest) {
+const POSTHandler = async (request: NextRequest) => {
   if (!authorizedOrigin(request)) return NextResponse.json({ error: 'Không thể xác minh nguồn yêu cầu.' }, { status: 403, headers });
   const token = request.cookies.get(cookieName)?.value;
-  const account = findAccount(token);
+  const account = await findAccount(token);
   if (!account) return NextResponse.json({ error: 'Hãy đăng nhập để dùng BANA với lịch cá nhân.' }, { status: 401, headers });
   const body = await readJson(request, 5000);
   const input = schema.safeParse(body.value);
@@ -29,7 +30,7 @@ export async function POST(request: NextRequest) {
   const { accountId, entryId, thread, day, message } = input.data;
   if (accountId !== account.id) return NextResponse.json({ error: 'Tài khoản đã thay đổi.' }, { status: 403, headers });
   const history = account.state.chats[thread] ?? [];
-  const receipt = receiptFor(accountId, entryId);
+  const receipt = await receiptFor(accountId, entryId);
   if (receipt && receipt.fingerprint !== actionFingerprint({ day, thread, message })) {
     return NextResponse.json({ error: 'Mã yêu cầu đã được dùng cho tin nhắn khác.' }, { status: 409, headers });
   }
@@ -39,7 +40,7 @@ export async function POST(request: NextRequest) {
   if (thread !== (account.state.activeChats[day] ?? day) || !thread.startsWith(day)) {
     return NextResponse.json({ account, error: 'Cuộc trò chuyện đã thay đổi. Hãy gửi lại.' }, { status: 409, headers });
   }
-  if (!allowAccountAction(account.id, 'chat', 15)) return NextResponse.json({ error: 'BANA đang xử lý nhiều yêu cầu. Hãy thử lại sau một phút.' }, { status: 429, headers });
+  if (!await allowAccountAction(account.id, 'chat', 15)) return NextResponse.json({ error: 'BANA đang xử lý nhiều yêu cầu. Hãy thử lại sau một phút.' }, { status: 429, headers });
   const complete = (signal: AbortSignal, stage?: (value: BanaStage) => void) =>
     completeReply(account, token, input.data, history, signal, stage);
   if (request.headers.get('accept')?.includes(banaStreamType)) return streamReply(request.signal, complete);
@@ -94,18 +95,20 @@ async function completeReply(account: MemberAccount, token: string | undefined, 
     }
     state = addNotices(state, today, todayMinute, +now, Boolean(draft && state.decisions[draft.id] === 'applied'));
     signal.throwIfAborted();
-    if (findAccount(token)?.id !== accountId) {
+    if ((await findAccount(token))?.id !== accountId) {
       return NextResponse.json({ error: 'Phiên đã kết thúc.' }, { status: 401, headers });
     }
     stage?.('saving');
-    if (!saveState(account, account.revision, state, { requestId: entryId, action: 'bana.chat', fingerprint: actionFingerprint({ day, thread, message }) })) {
-      const latest = findAccount(token);
+    if (!await saveState(account, account.revision, state, { requestId: entryId, action: 'bana.chat', fingerprint: actionFingerprint({ day, thread, message }) })) {
+      const latest = await findAccount(token);
       const previous = latest?.state.chats[thread]?.find(item => item.role === 'bana' && item.replyTo === entryId);
       if (previous) return NextResponse.json({ account: latest, reply: previous }, { headers });
       return NextResponse.json({ account: latest, error: 'Dữ liệu vừa thay đổi. Bạn có thể gửi lại.' }, { status: 409, headers });
     }
     return NextResponse.json({ account: { ...account, state, revision: account.revision + 1 }, reply: answer }, { headers });
-  } catch {
+  } catch (error) {
+    if (error instanceof AccountStorageUnavailable) return storageUnavailable();
     return NextResponse.json({ error: 'BANA chưa thể phản hồi. Bạn có thể thử lại.' }, { status: 502, headers });
   }
 }
+export const POST = withAccountStorage(POSTHandler);

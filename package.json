@@ -11,6 +11,8 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
+    "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate-postgres.mjs",
+    "db:import-sqlite": "node --env-file-if-exists=.env.local scripts/import-sqlite.mjs",
     "test": "tsx --test tests/program.test.ts tests/beta.test.ts",
     "test:e2e": "tsx --test tests/beta-e2e.ts"
   },
@@ -19,11 +21,14 @@
     "lucide-react": "^0.563.0",
     "motion": "^12.31.0",
     "next": "^16.2.0",
+    "postgres": "^4.2.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.2",
+    "@electric-sql/pglite-socket": "^0.3.2",
     "@tailwindcss/postcss": "^4.2.0",
     "@types/node": "^24.12.0",
     "@types/react": "^19.2.0",

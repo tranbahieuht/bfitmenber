@@ -1,3 +1,21 @@
+import { NextResponse, type NextRequest } from 'next/server';
+import { AccountStorageUnavailable } from './account-storage';
+
+export function storageUnavailable() {
+  return NextResponse.json({ error: 'Dịch vụ lưu dữ liệu tạm thời chưa sẵn sàng. Hãy thử lại sau.' },
+    { status: 503, headers: { 'Cache-Control': 'no-store' } });
+}
+
+export function withAccountStorage(handler: (request: NextRequest) => Promise<Response>) {
+  return async (request: NextRequest) => {
+    try { return await handler(request); }
+    catch (error) {
+      if (error instanceof AccountStorageUnavailable) return storageUnavailable();
+      throw error;
+    }
+  };
+}
+
 export async function readJson(request: Request | Response, limit: number): Promise<{ value?: unknown; tooLarge?: true }> {
   if (Number(request.headers.get('content-length')) > limit) return { tooLarge: true };
   const reader = request.body?.getReader();

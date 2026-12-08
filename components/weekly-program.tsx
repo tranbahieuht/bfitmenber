@@ -5,7 +5,7 @@ import type { CheckIn, MemberState } from '../lib/member-data';
 import type { WorkoutPreview } from '../lib/life-data';
 import { lifeCommand } from '../lib/member-store';
 import { buildProgram, nextProgramStart, type WeeklyReview } from '../lib/onboarding';
-import { clock, formatDay, isProtected, mondayOf, shiftDay } from '../lib/plan';
+import { categories, clock, formatDay, isProtected, mondayOf, shiftDay } from '../lib/plan';
 import { periodProgress, programDay, programPeriods, programWeekday, shortProgramDate, type ProgramDay, type ProgramGroup } from '../lib/program';
 import { GlassButton, GlassSurface } from './glass';
 import { categoryIcons } from './icons';
@@ -197,12 +197,21 @@ export function WeeklyProgram({ member, today, requestedDay, revision, onConfirm
     selectDay(period.start === current ? today : firstDay ?? period.start);
   }
 
-  const liveMoves = member.history?.some(({ proposal, undone }) => !undone && active.days[proposal.day]);
+  const adjustedCare = Object.entries(active.days).flatMap(([date, baseline]) => {
+    const current = member.days[date];
+    if (!current) return [];
+    const recorded = new Map(current.activities.map(item => [item.id, item]));
+    return baseline.activities.filter(item => {
+      const updated = recorded.get(item.id);
+      return item.category && updated && (updated.start !== item.start || updated.duration !== item.duration ||
+        updated.content !== item.content || Boolean(updated.skipped) !== Boolean(item.skipped));
+    });
+  });
+  const adjustedPillars = [...new Set(adjustedCare.map(item => item.category))];
 
   return <div className={styles.program}>
     <header className={styles.titleRow}>
       <h1>Chương trình cá nhân</h1>
-      {active.kind === 'sample' && <a href="#tai-khoan" className={`glass-button ${styles.sample}`}>Chương trình mẫu <ArrowUpRight size={14} aria-hidden="true" /></a>}
     </header>
     <GlassSurface className={styles.weekBar} aria-label="Chương trình tuần">
       <nav className={styles.weekNavigation} aria-label="Chọn tuần">
@@ -242,7 +251,9 @@ export function WeeklyProgram({ member, today, requestedDay, revision, onConfirm
         <div className={styles.insightBody}>
           <p>{overview.insight}</p>
           {overview.changes && <p>{overview.changes}</p>}
-          {liveMoves && <p>Các điều chỉnh lịch đã được cập nhật vào hoạt động trong tuần.</p>}
+          {adjustedCare.length > 0 && <p>{adjustedCare.length} hoạt động đã được điều chỉnh trong tuần · {
+            categories.filter(group => adjustedPillars.includes(group.id)).map(group => group.name).join(', ')
+          }</p>}
           {active.kind !== 'draft' && <a href={`#bana?ngay=${day}`} className={styles.textLink}>Hỏi BANA <ArrowUpRight size={15} aria-hidden="true" /></a>}
           {currentWeek && active.kind !== 'draft' && <div className={styles.checkIn}>
             <span id="program-check-in">Hôm nay bạn cảm thấy thế nào?</span>

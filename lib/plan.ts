@@ -127,45 +127,6 @@ export interface DayPlan {
   observed?: Category[];
 }
 
-const activitySeed: Activity[] = [
-  { id: 'wake', title: 'Thức dậy & khởi động', icon: 'sunrise', start: 420, duration: 30, category: 'movement', completed: true },
-  { id: 'focus', title: 'Học / Làm việc (Focus)', icon: 'laptop', start: 510, duration: 30, completed: false, window: [450, 720] },
-  { id: 'lunch', title: 'Ăn trưa & nghỉ ngắn', icon: 'lunch', start: 720, duration: 30, category: 'nutrition', completed: false, window: [690, 840] },
-  { id: 'strength', title: 'Tập luyện (Strength)', icon: 'movement', start: 1050, duration: 45, category: 'movement', completed: false, window: [960, 1260] },
-  { id: 'dinner', title: 'Ăn tối', icon: 'dinner', start: 1110, duration: 30, category: 'nutrition', completed: false, window: [1080, 1260] },
-  { id: 'sleep', title: 'Ngủ & phục hồi', icon: 'moon', start: 1350, duration: 510, category: 'recovery', completed: false },
-];
-
-const habitSeed: Record<Category, readonly string[]> = {
-  movement: ['Giãn cơ', 'Đi bộ ngắn', 'Vận động khớp'],
-  nutrition: ['Uống nước khi thức dậy', 'Bữa sáng', 'Bổ sung nước sau bữa sáng', 'Bữa phụ sáng', 'Uống nước giữa buổi', 'Chuẩn bị bữa trưa'],
-  wellbeing: ['Khoảng lặng để thở chậm'],
-  recovery: ['Kiểm tra cảm nhận cơ thể', 'Thở chậm', 'Tiếp xúc ánh sáng buổi sáng', 'Thả lỏng cổ vai', 'Nghỉ mắt', 'Khoảng lặng buổi sáng', 'Tạm rời màn hình', 'Lên kế hoạch nghỉ ngơi', 'Thư giãn cuối ngày', 'Chuẩn bị đi ngủ'],
-};
-
-export function demoPlan(started: boolean, weekday?: number): DayPlan {
-  if (weekday !== undefined) {
-    const movement = [1, 4, 6].includes(weekday);
-    return {
-      activities: activitySeed.filter(item => item.id === 'lunch' || item.id === 'sleep' || movement && item.id === 'strength').map(item => ({
-        ...item, completed: false,
-        ...(item.id === 'strength' && { title: weekday === 4 ? 'Vận động khớp nhẹ' : 'Đi bộ theo nhịp dễ chịu',
-          content: weekday === 4 ? 'mobility' as const : 'walk' as const, duration: weekday === 4 ? 10 : 20 }),
-      })),
-      habits: [
-        { id: 'nutrition-0', title: 'Bổ sung nước đều trong ngày', category: 'nutrition', completed: false },
-        { id: 'wellbeing-0', title: habitSeed.wellbeing[0], category: 'wellbeing', completed: false },
-      ],
-    };
-  }
-  return {
-    activities: activitySeed.map(activity => ({ ...activity, completed: started && activity.completed })),
-    habits: categories.flatMap(({ id: category }) => habitSeed[category].map((title, index) => ({
-      id: `${category}-${index}`, title, category, completed: started && (category !== 'recovery' || index < 8),
-    }))),
-  };
-}
-
 export function ordered(activities: Activity[]) {
   return [...activities].sort((first, second) => first.start - second.start);
 }

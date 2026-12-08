@@ -1,11 +1,12 @@
 import { applyProposal, placeFlexible, proposal } from '../bana';
+import { planMemberDay } from '../day-planner';
 import { addNotices } from '../life-notices';
 import { type LifeProfile, type LifeState, type LifeTask, type WorkoutPreview } from '../life-data';
-import { recordSchedule } from '../member-actions';
+import { recordSchedule, validateSchedule } from '../member-actions';
 import { planFor, type MemberState } from '../member-data';
-import { blankProfile } from '../onboarding';
+import { blankProfile, stageProgramForDay } from '../onboarding';
 import { isPending, isProtected, shiftDay, type Activity } from '../plan';
-import { optimizeTasks, unavailableSlots, type TimeLifePlan } from '../timelife';
+import { unavailableSlots, type TimeLifePlan } from '../timelife';
 import { confirmedMovementWindow, recoveryStatus } from '../wellness';
 import { lifeTaskSchema, type LifeAction } from './life-schema';
 import { actionFingerprint } from './accounts';
@@ -164,17 +165,16 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
     case 'tasks.preview':
     case 'tasks.apply': {
       if (action.day < today || action.day > shiftDay(today, 60)) return { issue: 'Chọn ngày trong 60 ngày tới.' };
-      const plan = optimizeTasks(member, action.day, today, minute);
-      const planKey = actionFingerprint(plan);
+      const scheduledMember = stageProgramForDay(member, action.day, today, at);
+      const { plan, draft } = planMemberDay(scheduledMember, action.day, today, minute);
+      const planKey = actionFingerprint({ plan, frames: draft.workFrames, basis: draft.basis });
       if (action.type === 'tasks.preview') return { state: member, plan, planKey };
       if (action.expectedPlan !== planKey) return { issue: 'Giờ trống đã thay đổi. Hãy xem lại bản đề xuất trước khi áp dụng.', status: 409, plan };
       if (plan.status === 'infeasible') return { issue: 'Lịch thiếu thời gian hoặc dữ liệu. Xem các việc cần điều chỉnh trước khi lưu.', plan };
       if (!plan.changes.length) return { state: member, plan };
-      const current = planFor(member, action.day, today);
-      const draft = proposal(action.day, current, plan.changes);
-      const updated = applyProposal(current, draft, member.protectedTime, unavailableSlots(member, action.day, today));
+      const updated = validateSchedule(scheduledMember, draft, today);
       if (!updated || updated.activities.length > 288) return { issue: 'Lịch hiện tại đã thay đổi. Hãy tạo lại bản xem trước.', status: 409 };
-      next = recordSchedule(member, draft, updated, at);
+      next = recordSchedule(scheduledMember, draft, updated, at);
       return { state: addNotices(next, today, minute, at, action.day === today), plan };
     }
     case 'meal.save': {

@@ -1,6 +1,6 @@
 import { dailyProgramBaseline, planFor, type MemberState } from './member-data';
 import { nextProgramStart, programContent, type ProgramOverview } from './onboarding';
-import { categories, formatDuration, isSleep, mondayOf, progress, shiftDay, weekdayOf, type Category, type DayPlan } from './plan';
+import { categories, formatDuration, isSleep, mondayOf, progress, weekdayOf, type Category, type DayPlan } from './plan';
 import { dailyEnergyRange, energyEstimate, mealGuidance, recoveryStatus, relaxationSuggestion, workoutStructure } from './wellness';
 
 const weekdays = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
@@ -11,27 +11,12 @@ export const shortProgramDate = (day: string) => `${day.slice(8)}/${day.slice(5,
 export interface ProgramPeriod {
   start: string;
   number: number;
-  kind: 'sample' | 'saved' | 'draft';
+  kind: 'saved' | 'draft';
   overview: ProgramOverview;
   days: Record<string, DayPlan>;
 }
 
 export function programPeriods(member: MemberState, today: string): ProgramPeriod[] {
-  if (member.sample !== false) {
-    const current = mondayOf(today);
-    const sampleFocus = ['Xây nền thói quen', 'Giữ nhịp sống cân bằng', 'Củng cố nhịp phục hồi'];
-    return sampleFocus.map((focus, index) => {
-      const start = shiftDay(current, (index - 1) * 7);
-      return { start, number: index + 1, kind: 'sample', overview: { periodStart: start, focus,
-        insight: 'Các bữa ăn, khoảng vận động và nhịp ngủ được bố trí để dễ duy trì trong tuần làm việc.',
-        changes: index ? 'Giữ các mốc ăn và ngủ, thêm khoảng lặng ngắn giữa ngày.' : undefined },
-      days: Object.fromEntries(Array.from({ length: 7 }, (_, offset) => {
-        const date = shiftDay(start, offset);
-        return [date, planFor(member, date, today)];
-      })) };
-    });
-  }
-
   const periods = new Map<string, Omit<ProgramPeriod, 'number'>>();
   const weeks = Object.values(member.weeks ?? {}).sort((a, b) => a.start.localeCompare(b.start));
   for (const week of weeks) {
@@ -107,7 +92,9 @@ export function programDay(member: MemberState, period: ProgramPeriod, day: stri
     const carried = group.id === 'movement' ? member.life?.deferred?.filter(move => !move.undone && move.targetDay === day)
       .map(move => move.target) ?? [] : [];
     const deferredOn = group.id === 'movement' ? member.life?.deferred?.filter(move => !move.undone && move.sourceDay === day) ?? [] : [];
-    const tasks = [...(baseline?.activities ?? []), ...(baseline?.habits ?? []), ...carried].filter(task => task.category === group.id)
+    const breaks = current.activities.filter(item => item.category === group.id && item.id.startsWith('care-') &&
+      !baseline?.activities.some(base => base.id === item.id));
+    const tasks = [...(baseline?.activities ?? []), ...(baseline?.habits ?? []), ...carried, ...breaks].filter(task => task.category === group.id)
       .map(task => current.activities.find(item => item.id === task.id) ?? current.habits.find(item => item.id === task.id) ?? task);
     const activities = current.activities.filter(item => item.category === group.id && !item.skipped);
     const session = activities.reduce<typeof activities[number] | undefined>((longest, item) =>
@@ -139,7 +126,11 @@ export function programDay(member: MemberState, period: ProgramPeriod, day: stri
         steps: ['Dành thời gian nghỉ nếu thấy mệt.', 'Khi thấy thoải mái, đi lại nhẹ hoặc thả lỏng vai trong một khoảng nghỉ tự nhiên.'],
         alternative: 'Nếu một hoạt động cần đổi giờ, mở Lịch trình hoặc hỏi BANA để xem khung phù hợp.',
       },
-      wellbeing: { ...practice, alternative: life?.relaxation ? relaxationSuggestion(life).title : 'Nếu lịch dày, dành vài nhịp thở chậm giữa hai công việc.' },
+      wellbeing: breaks[0] ? {
+        title: breaks[0].title, metric: `${formatDuration(breaks[0].duration)} · Khoảng nghỉ trong ngày`,
+        steps: ['Dùng khoảng nghỉ đã xếp để lấy lại sự tập trung hoặc thư giãn sau khi làm việc.'],
+        alternative: 'Dành vài nhịp thở hoặc tạm rời màn hình nếu không tiện thực hiện gợi ý.',
+      } : { ...practice, alternative: life?.relaxation ? relaxationSuggestion(life).title : 'Nếu lịch dày, dành vài nhịp thở chậm giữa hai công việc.' },
       recovery: { title: sleep ? 'Giấc ngủ được bảo vệ' : 'Dành thời gian hồi phục',
         metric: sleep ? `${formatDuration(sleep.duration)} · Mục tiêu ngủ` : 'Nghỉ ngơi · Giãn cơ nhẹ',
         steps: [rest === 'rest' ? 'Dựa trên ghi nhận của bạn hôm nay, hãy ưu tiên thời gian nghỉ và phục hồi.' : 'Giữ khung ngủ phù hợp với hồ sơ và dành một khoảng yên tĩnh trước khi ngủ.',

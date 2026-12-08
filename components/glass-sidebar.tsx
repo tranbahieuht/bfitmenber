@@ -34,9 +34,9 @@ export function GlassSidebar({ view, name }: { view: View; name: string }) {
           </a>
         ))}
       </nav>
-      <a className="sidebar-profile" href="#cai-dat" aria-label={`Cài đặt hồ sơ của ${name}`}>
+      <a className="sidebar-profile" href={name ? '#cai-dat' : '#tai-khoan'} aria-label={name ? `Cài đặt hồ sơ của ${name}` : 'Tài khoản Member'}>
         <Avatar />
-        <span><strong>{name}</strong></span>
+        <span><strong>{name || 'Tài khoản'}</strong></span>
         <ChevronRight size={15} aria-hidden="true" />
       </a>
     </aside>

@@ -127,7 +127,7 @@ export function MemberSettings({ name, mode, protectedTime, accountEmail, onName
       </GlassSurface>
       <GlassSurface className="detail-card" aria-labelledby="data-settings">
         <h2 id="data-settings">Tài khoản và dữ liệu</h2>
-        <p>{accountEmail ? `Lịch và hội thoại được lưu trong tài khoản ${accountEmail}.` : 'Lịch mẫu và hội thoại trải nghiệm được lưu trong trình duyệt này.'}</p>
+        <p>Lịch và hội thoại được lưu trong tài khoản {accountEmail}.</p>
         <div className="entry-actions">
           <a className="glass-button" href="#tai-khoan">{accountEmail ? 'Quản lý tài khoản' : 'Đăng nhập'}</a>
           {accountEmail && <a className="glass-button" href="#bat-dau">Cập nhật ưu tiên</a>}

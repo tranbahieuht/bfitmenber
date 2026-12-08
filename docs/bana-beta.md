@@ -4,7 +4,7 @@
 
 | Layer | Implementation |
 | --- | --- |
-| User understanding | Onboarding stores the member’s confirmed goals and routines. The optional Life Profile records physical data, food restrictions, mobility, timezone and recovery preferences. Each saved field records source, confidence and update time. |
+| User understanding | The first programme and onboarding inputs share one account write. Goals, working times, meals, and sleep come from the primary profile. The Life Profile adds age, physical measurements, exercise capacity, travel, food restrictions and preferred breaks. Each saved Life Profile field records source, confidence and update time. |
 | Orchestration | The BANA service checks explicit safety phrases and structured Vietnamese input first. Ambiguous messages may go to a configured AI provider when the member has opted in. |
 | Context and memory | The current civil date, bounded recent conversation and minimal event descriptors form the provider context. Confirmed planning memories are available to local scheduling. Learned rotation of workout times uses prior completions and skips only when enabled. |
 | Intent recognition | Local Vietnamese rules, an HTTPS intent adapter and a direct OpenAI Responses adapter produce validated intent objects. The provider returns an interpretation, with the server deciding what the member can review or apply. |
@@ -26,13 +26,23 @@ The solver searches eligible windows around the current times. It first preserve
 
 A task can carry fixed or flexible timing, an optional duration, a same-day deadline, priority, energy demand, minimum segment size, travel before the task, and dependencies. Daily occurrences are derived from a weekly weekday pattern and optional end date. Missing duration is surfaced for review. The engine uses stable occurrence IDs when projecting work into the calendar.
 
-For each day the engine starts with saved events, protected intervals and overnight carry. It builds three deterministic candidate schedules ordered by deadline, priority, or duration, with anchored tasks first. It searches free intervals, checks prerequisite completion or ordering, and may split tasks when the member has permitted it. Scoring weights in `lib/timelife.ts` weigh priority, distance from preferred time, additional entries, splits and low energy. The highest feasible option is chosen. Tasks allowed to defer may remain in the backlog. A required task with missing duration, unmet dependencies or no slot makes the result infeasible.
+The day planner starts with the approved programme and any saved events. It places independent fixed tasks and their travel first, reusing the same optimizer as the calendar block and chat. The next pass builds three candidate schedules ordered by deadline, priority, or duration. It checks prerequisites, time windows, overnight carry and protected sleep. It can split permitted tasks. Scoring in `lib/timelife.ts` accounts for priority, timing, event count, splits and low energy. For open slots after a longer job it can add up to two short breaks suited to the member’s preference and recovery. A required task with missing duration, unmet dependencies or insufficient capacity makes the result infeasible.
 
-Preview is read-only. Apply requires the revision and a fingerprint of the exact preview. The server recomputes the plan, verifies availability and commits a schedule version, history and undo entry together. Users can re-run an optimization after a conflict. This is a bounded heuristic and its output can be reproduced from the same state, time and weights.
+Preview is read-only. The link from a saved chat task draft opens the date and requests the preview automatically. Apply requires the account revision and a fingerprint of the preview. The server recomputes the plan, checks every affected activity against protected intervals and conflicts, and commits the version with its history and undo entry. The bounded search can leave work for review when it finds no safe arrangement.
 
 ### Weekly care
 
 Each approved week keeps its baseline. A date’s execution plan can supersede the baseline while retaining activity identifiers and completion records. The Member UI shows the selected day and the four pillars. Relevant preferences and recent feedback influence subsequent weeks. A lower duration limit or a change to the preferred time can adjust pending workouts in the current week. Explicit constraints and a low-recovery check-in pause eligible upcoming movement without altering locked or completed events. A member can preview and approve a move to an available later day in the same week, or undo it while the relevant slots remain valid. The deferred activity retains a link to the original so that the weekly total counts it once.
+
+If the Member schedules work in the next eligible week before reviewing that week, the planner prepares a baseline from the saved profile and feedback. It saves the baseline only when the work schedule succeeds. Existing approved weeks keep their baselines.
+
+Onboarding validates a confirmed sleep target before building the week. It accepts recorded short sleep separately in check-ins. The sleep target requires at least seven hours, or eight hours for members aged 13–17. Scheduling keeps the approved sleep interval intact. [CDC recommendations by age](https://www.cdc.gov/sleep/about/index.html#getting-enough-sleep)
+
+## Account data
+
+The server resolves the Member from the session cookie. Account state contains the approved weeks, execution by civil date, tasks, settings, conversations, health preferences and completion records. The application reads daily execution by date and falls back to an approved weekly baseline for dates with no execution record. The six views use this same resolution.
+
+SQLite and PostgreSQL use the same API. PostgreSQL stores state in a private schema with foreign keys, a unique email, indexed sessions, and one receipt per Member and request ID. The receipt and revision update commit in a single transaction. PostgreSQL enables RLS and denies public table access. The trusted backend connects as the schema owner. The application enforces per-account authorization with session and ownership checks.
 
 Nutrition suggestions use a small catalog with tagged ingredients, preparation time, dietary preference, and budget bands. Unspecified ingredient restrictions use a general safety response. An optional adult energy estimate uses Mifflin–St Jeor and broad activity bands from FAO/WHO/UNU. The result is approximate and rounded. When asked about macros, BANA can show the general adult reference ranges for the distribution of energy. [Mifflin–St Jeor study](https://pubmed.ncbi.nlm.nih.gov/2305711/) · [FAO energy requirements](https://www.fao.org/4/Y5686e/y5686e07.htm) · [National Academies macronutrient ranges](https://www.ncbi.nlm.nih.gov/books/NBK610333/)
 
@@ -55,6 +65,6 @@ The optional HTTPS intent adapter receives bounded JSON and returns an object ac
 
 ## SQLite migration
 
-`lib/server/accounts.ts` retains the current `members` and `sessions` tables. Migration 1 adds an account-scoped action receipt table and indexes, sets `PRAGMA user_version`, and preserves old account JSON. New fields are optional. Receipts store a request fingerprint and action type without conversation bodies, passwords or detailed health values.
+`lib/server/account-storage.ts` retains the current local `members` and `sessions` tables. Migration 1 adds an account-scoped action receipt table and indexes, sets `PRAGMA user_version`, and preserves old account JSON. New fields are optional. Receipts store a request fingerprint and action type without conversation bodies, passwords or detailed health values.
 
 The account JSON update uses a compare-and-swap revision. When a receipt is required, both writes share a SQLite transaction. Keep one writable, private, persistent data volume for the application instance. Back up that volume before enabling a new app build. A rollback should use a previous application build that understands the existing account format or restore a separately verified snapshot.

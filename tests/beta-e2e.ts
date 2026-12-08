@@ -9,6 +9,8 @@ import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
+import { PGlite } from '@electric-sql/pglite';
+import { PGLiteSocketServer } from '@electric-sql/pglite-socket';
 import { chromium, type APIRequestContext, type Browser } from 'playwright';
 import { localDay, mondayOf, shiftDay } from '../lib/plan';
 
@@ -25,39 +27,69 @@ async function port() {
   return address.port;
 }
 
-test('BANA Beta runs against real SQLite, from onboarding through consent, planning, chat and account isolation', { timeout: 120_000 }, async () => {
+for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Member journey on ${backend}`, { timeout: 130_000 }, async () => {
   const base = resolve(tmpdir());
   const dir = await mkdtemp(join(base, 'bfit-beta-e2e-'));
-  const legacy = new DatabaseSync(join(dir, 'members.sqlite'));
   const legacyId = randomUUID();
-  legacy.exec(`CREATE TABLE members (
-    id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, verifier TEXT NOT NULL,
-    state TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0
-  ) STRICT`);
-  legacy.prepare('INSERT INTO members VALUES (?, ?, ?, ?, ?, ?)').run(legacyId, 'legacy@example.test', 'unused', 'unused',
-    JSON.stringify({ name: 'Giữ nguyên hồ sơ cũ' }), 4);
-  legacy.close();
+  const postgres = backend === 'PostgreSQL';
+  const db = postgres ? await PGlite.create(join(dir, 'pg')) : undefined;
+  const dbPort = postgres ? await port() : 0;
+  const socket = db ? new PGLiteSocketServer({ db, port: dbPort, host: '127.0.0.1', maxConnections: 3 }) : undefined;
+  const postgresUrl = postgres ? `postgres://postgres:postgres@127.0.0.1:${dbPort}/postgres` : '';
+  const source = join(dir, postgres ? 'source.sqlite' : 'members.sqlite');
   const assignedPort = await port();
   const site = `http://localhost:${assignedPort}`;
-  const child = spawn(process.execPath, [join(process.cwd(), 'node_modules', 'next', 'dist', 'bin', 'next'), 'start',
-    '--hostname', '127.0.0.1', '--port', String(assignedPort)], {
-    env: { ...process.env, BFIT_DATA_DIR: dir, BFIT_APP_ORIGIN: site, BFIT_BANA_URL: '', BFIT_BANA_TOKEN: '',
-      BFIT_OPENAI_API_KEY: '', BFIT_OPENAI_MODEL: '' }, stdio: ['ignore', 'pipe', 'pipe'],
-  });
-  let startup = '';
-  child.stdout.on('data', chunk => { startup = (startup + String(chunk)).slice(-4000); });
-  child.stderr.on('data', chunk => { startup = (startup + String(chunk)).slice(-4000); });
-  let browser: Browser | undefined;
   const headers = { origin: site };
-  try {
-    browser = await chromium.launch({ executablePath: process.env.BFIT_TEST_BROWSER || undefined, headless: true });
+  const env = { ...process.env, BFIT_DATA_DIR: dir, BFIT_POSTGRES_URL: postgresUrl, VERCEL: postgres ? '1' : '',
+    BFIT_APP_ORIGIN: site, BFIT_BANA_URL: '', BFIT_BANA_TOKEN: '', BFIT_OPENAI_API_KEY: '', BFIT_OPENAI_MODEL: '' };
+  let startup = '';
+  let child: ReturnType<typeof spawn> | undefined;
+  let browser: Browser | undefined;
+  async function startApp() {
+    const processApp = spawn(process.execPath, [join(process.cwd(), 'node_modules', 'next', 'dist', 'bin', 'next'), 'start',
+      '--hostname', '127.0.0.1', '--port', String(assignedPort)], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    child = processApp;
+    startup = '';
+    processApp.stdout.on('data', chunk => { startup = (startup + String(chunk)).slice(-4000); });
+    processApp.stderr.on('data', chunk => { startup = (startup + String(chunk)).slice(-4000); });
     for (let i = 0; i < 100; i++) {
-      if (child.exitCode !== null) assert.fail(startup);
+      if (processApp.exitCode !== null) assert.fail(startup);
       const response = await fetch(site).catch(() => undefined);
-      if (response?.ok) break;
-      if (i === 99) assert.fail(startup);
+      if (response?.ok) return;
       await delay(150);
     }
+    assert.fail(startup);
+  }
+  async function stopApp() {
+    if (child?.exitCode === null) {
+      const closed = once(child, 'close');
+      child.kill();
+      await closed;
+    }
+  }
+  async function databaseScript(file: string, expectedExit: number) {
+    const job = spawn(process.execPath, [file], { env: { ...env, BFIT_SQLITE_IMPORT_FILE: source }, stdio: 'ignore' });
+    assert.equal((await once(job, 'exit'))[0], expectedExit, file);
+  }
+  try {
+    const legacy = new DatabaseSync(source);
+    legacy.exec(`CREATE TABLE members (
+      id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, salt TEXT NOT NULL, verifier TEXT NOT NULL,
+      state TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 0
+    ) STRICT`);
+    legacy.prepare('INSERT INTO members VALUES (?, ?, ?, ?, ?, ?)').run(legacyId, 'legacy@example.test', 'unused', 'unused',
+      JSON.stringify({ name: 'Giữ nguyên hồ sơ cũ' }), 4);
+    legacy.close();
+    if (db && socket) {
+      await socket.start();
+      await databaseScript('scripts/migrate-postgres.mjs', 0);
+      await databaseScript('scripts/import-sqlite.mjs', 0);
+      await databaseScript('scripts/import-sqlite.mjs', 0);
+      const imported = await db.query('SELECT revision FROM bfit_member.members WHERE id = $1', [legacyId]);
+      assert.deepEqual(imported.rows, [{ revision: 4 }]);
+    }
+    await startApp();
+    browser = await chromium.launch({ executablePath: process.env.BFIT_TEST_BROWSER || undefined, headless: true });
     const first = await browser.newContext({ locale: 'vi-VN', viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
     const second = await browser.newContext();
     const errors: string[] = [];
@@ -74,14 +106,22 @@ test('BANA Beta runs against real SQLite, from onboarding through consent, plann
       return http.post(site + '/api/life', { headers, data: { accountId: options.id ?? current.id,
         revision: options.revision ?? current.revision, requestId: options.requestId ?? randomUUID(), action } });
     };
-    await register(first.request, 'Thành viên kiểm thử');
-    const migrated = new DatabaseSync(join(dir, 'members.sqlite'), { readOnly: true });
-    assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 1);
-    assert.equal(migrated.prepare('SELECT revision FROM members WHERE id = ?').get(legacyId)?.revision, 4);
-    migrated.close();
     const page = await first.newPage();
     page.on('pageerror', error => errors.push(error.message));
-    await page.goto(site + '/#bat-dau');
+    const email = `${randomUUID()}@example.test`;
+    await page.goto(site + '/#suc-khoe');
+    await page.getByRole('button', { name: 'Tạo tài khoản mới' }).click();
+    await page.getByLabel('Tên hiển thị').fill('Thành viên kiểm thử');
+    await page.getByLabel('Email', { exact: true }).fill(email);
+    await page.getByLabel(/Mật khẩu/).fill(password);
+    await page.getByRole('button', { name: 'Tạo tài khoản', exact: true }).click();
+    await page.waitForURL('**/#bat-dau');
+    if (!postgres) {
+      const migrated = new DatabaseSync(join(dir, 'members.sqlite'), { readOnly: true });
+      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 1);
+      assert.equal(migrated.prepare('SELECT revision FROM members WHERE id = ?').get(legacyId)?.revision, 4);
+      migrated.close();
+    }
     await page.getByLabel('Mục tiêu cụ thể').fill('Đi bộ đều và nghỉ đủ');
     await page.getByRole('button', { name: 'Tiếp tục' }).click();
     await page.getByLabel('Nhịp làm việc').selectOption('fixed');
@@ -94,6 +134,12 @@ test('BANA Beta runs against real SQLite, from onboarding through consent, plann
     await page.getByLabel('Bữa tối', { exact: true }).fill('19:00');
     await page.getByRole('button', { name: 'Tiếp tục' }).click();
     await page.getByLabel('Số buổi bạn muốn mỗi tuần').selectOption('4');
+    await page.getByText('Thông tin cá nhân hóa thêm', { exact: true }).click();
+    await page.getByLabel('Tuổi', { exact: true }).fill('32');
+    await page.getByLabel('Chiều cao (cm)').fill('174');
+    await page.getByLabel('Cân nặng (kg)').fill('72');
+    await page.getByLabel('Phút có thể tập mỗi buổi').fill('12');
+    await page.getByLabel('Cách nghỉ bạn thích').selectOption('music');
     await page.getByRole('button', { name: 'Tiếp tục' }).click();
     await page.getByRole('button', { name: 'Xác nhận kế hoạch tuần' }).click();
     await page.waitForURL('**/#suc-khoe');
@@ -101,10 +147,23 @@ test('BANA Beta runs against real SQLite, from onboarding through consent, plann
     assert.equal(await page.locator('#program-day-schedule button[aria-haspopup="dialog"]').count(), 4);
     const firstApproved = await account();
     assert(firstApproved.state.weeks[today].days[today].activities.some((item: { protection?: string }) => item.protection === 'sleep'));
+    assert.equal(firstApproved.state.life.profile.weightKg, 72);
+    await page.getByRole('button', { name: /Chi tiết Dinh dưỡng/ }).click();
+    const hydrate = page.getByRole('dialog').getByRole('button', { name: /Bổ sung nước đều trong ngày/ });
+    await hydrate.click();
+    await hydrate.and(page.locator('[aria-pressed="true"]')).waitFor();
+    assert.equal((await account()).state.days[today].habits.find((habit: { id: string }) => habit.id === 'program-hydration').completed, true);
+    await page.keyboard.press('Escape');
+    await page.goto(site + '/#hom-nay');
+    await page.getByRole('heading', { name: 'Hôm nay', exact: true }).waitFor();
+    await page.goto(site + '/#tien-do');
+    await page.getByRole('heading', { name: 'Hành trình', exact: true }).waitFor();
+    await page.getByRole('region', { name: 'Tiến độ hôm nay' }).waitFor();
 
     const next = shiftDay(mondayOf(today), 7);
+    const postCompletion = await account();
     const nextProgram = await first.request.patch(site + '/api/member', { headers, data: {
-      action: 'program', accountId: firstApproved.id, revision: firstApproved.revision, expectedRevision: firstApproved.revision, start: next,
+      action: 'program', accountId: firstApproved.id, revision: postCompletion.revision, expectedRevision: postCompletion.revision, start: next,
     } });
     assert.equal(nextProgram.status(), 200, await nextProgram.text());
 
@@ -119,6 +178,31 @@ test('BANA Beta runs against real SQLite, from onboarding through consent, plann
     await register(second.request, 'Tài khoản độc lập');
     assert.equal((await account(second.request)).state.life, undefined);
     assert.equal((await life(remember, { http: second.request, id: firstApproved.id })).status(), 403);
+    const secondAccount = await account(second.request);
+    const secondProgram = await second.request.patch(site + '/api/member', { headers, data: {
+      action: 'program', accountId: secondAccount.id, revision: secondAccount.revision, expectedRevision: secondAccount.revision, start: today,
+      profile: { ...firstApproved.state.profile, goal: 'Phục hồi sau ca làm', goalFocus: 'recover', movementStyle: 'rest',
+        rhythm: 'variable', workStart: '13:00', workEnd: '19:00', sleepStart: '00:00', sleepEnd: '08:30', dinner: '20:00' },
+      lifeProfile: { age: 47, heightCm: 158, weightKg: 59, relaxation: 'journal', commuteMinutes: 20, movementLimits: 'Đang hồi phục cổ chân' },
+    } });
+    assert.equal(secondProgram.status(), 200, await secondProgram.text());
+    const secondSaved = await account(second.request);
+    assert.equal(secondSaved.state.life.profile.weightKg, 59);
+    const secondDay = secondSaved.state.weeks[today].days[today].activities as { id: string; start: number; category?: string }[];
+    assert(!secondDay.some(item => item.category === 'movement'));
+    assert.equal(secondDay.find(item => item.id === 'meal-dinner')?.start, 1200);
+    assert.equal(secondDay.find(item => item.id === 'night-rest')?.start, 0);
+    const secondPage = await second.newPage();
+    await secondPage.goto(`${site}/#lich-trinh?ngay=${next}`);
+    await secondPage.getByLabel('Công việc', { exact: true }).fill('Chăm gia đình');
+    await secondPage.getByLabel('Từ giờ', { exact: true }).fill('09:00');
+    await secondPage.getByLabel('Đến giờ', { exact: true }).fill('10:15');
+    await secondPage.getByRole('button', { name: 'Lưu và xếp lịch' }).click();
+    await secondPage.getByText('Ghi vài dòng về ngày hôm nay', { exact: true }).waitFor();
+    const secondUpcoming = await account(second.request);
+    assert(secondUpcoming.state.weeks[next]);
+    assert.match(await secondPage.locator('[data-activity="meal-dinner"]').innerText(), /20:00/);
+    assert.equal((await account()).state.days[next], undefined);
     const revision = (await account()).revision;
     const changes = await Promise.all([life({ type: 'learning', enabled: true }, { revision }),
       life({ type: 'learning', enabled: false }, { revision })]);
@@ -152,6 +236,14 @@ test('BANA Beta runs against real SQLite, from onboarding through consent, plann
     await page.getByText('Làm thêm', { exact: true }).waitFor({ state: 'hidden' });
     assert.match(await page.locator('[data-activity="meal-lunch"]').innerText(), /12:00/);
 
+    await page.getByLabel('Công việc', { exact: true }).fill('Soạn báo cáo');
+    await page.getByLabel('Từ giờ', { exact: true }).fill('20:00');
+    await page.getByLabel('Đến giờ', { exact: true }).fill('21:15');
+    await page.getByRole('button', { name: 'Lưu và xếp lịch' }).click();
+    await page.getByText('Nghe một bài nhạc bạn thích', { exact: true }).waitFor();
+    assert.match(await page.locator('[data-activity="care-1275"]').innerText(), /21:15/);
+    assert.match(await page.locator('[data-activity="night-rest"]').innerText(), /22:15/);
+
     await page.goto(`${site}/#suc-khoe?ngay=${next}`);
     await page.getByRole('button', { name: /Chi tiết Vận động/ }).click();
     const movement = page.getByRole('dialog', { name: 'Vận động' });
@@ -170,8 +262,6 @@ test('BANA Beta runs against real SQLite, from onboarding through consent, plann
     await page.getByRole('button', { name: 'Lưu các công việc' }).click();
     await page.getByRole('link', { name: 'Mở TimeLife' }).click();
     assert.equal((await account()).state.life.tasks.length, 3);
-    await page.getByText('Việc linh hoạt và định kỳ', { exact: true }).click();
-    await page.getByRole('button', { name: 'Xem trước lịch ngày này' }).click();
     await page.getByText('Lịch chưa khả thi', { exact: true }).waitFor();
     await page.getByText(/Việc cá nhân · Cần nhập thời lượng/).waitFor();
 
@@ -182,25 +272,47 @@ test('BANA Beta runs against real SQLite, from onboarding through consent, plann
     await page.getByRole('button', { name: 'Lưu hồ sơ', exact: true }).click();
     await page.getByText('Đã lưu thay đổi.', { exact: true }).waitFor();
     assert.deepEqual((await account()).state.life.profile.allergies, ['fish']);
-    for (const width of [320, 390, 768, 1024, 1440]) {
-      await page.setViewportSize({ width, height: 900 });
-      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `overflow at ${width}`);
+    const screens = { 'hom-nay': 'Hôm nay', bana: 'BANA', 'lich-trinh': 'Lịch trình',
+      'suc-khoe': 'Chương trình cá nhân', 'tien-do': 'Hành trình', 'cai-dat': 'Cài đặt' };
+    for (const [screen, heading] of Object.entries(screens)) {
+      await page.goto(`${site}/#${screen}`);
+      await page.getByRole('heading', { name: heading, exact: true, level: 1 }).waitFor();
+      for (const width of [320, 390, 768, 1024, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `${screen} overflow at ${width}`);
+      }
     }
     assert.deepEqual(errors, []);
 
+    const logout = await first.request.post(site + '/api/session', { headers, data: { action: 'logout' } });
+    assert.equal(logout.status(), 200);
+    assert.equal(await account(), null);
+    await stopApp();
+    await startApp();
+    const otherDevice = await browser.newContext({ viewport: { width: 390, height: 844 } });
+    const login = await otherDevice.request.post(site + '/api/session', { headers, data: { action: 'login', email, password } });
+    assert.equal(login.status(), 200, await login.text());
+    const restored = await account(otherDevice.request);
+    assert.equal(restored.id, firstApproved.id);
+    assert.equal(restored.state.days[today].habits.find((habit: { id: string }) => habit.id === 'program-hydration').completed, true);
+    assert.deepEqual(restored.state.life.profile.allergies, ['fish']);
+    assert.equal(restored.state.life.memories[0].value, 'tránh buổi sáng');
+    const mobile = await otherDevice.newPage();
+    await mobile.goto(site + '/#tien-do');
+    await mobile.reload();
+    await mobile.getByRole('heading', { name: 'Hành trình', exact: true }).waitFor();
+    assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
     const rejected = await second.request.post(site + '/api/session', { headers, data: { action: 'delete-account', password: 'wrong' } });
     assert.equal(rejected.status(), 403);
     const deleted = await second.request.post(site + '/api/session', { headers, data: { action: 'delete-account', password } });
     assert.equal(deleted.status(), 200);
     assert.equal(await account(second.request), null);
-    assert.equal((await account()).id, firstApproved.id);
+    assert.equal((await account(otherDevice.request)).id, firstApproved.id);
   } finally {
     await browser?.close();
-    if (child.exitCode === null) {
-      const closed = once(child, 'close');
-      child.kill();
-      await closed;
-    }
+    await stopApp();
+    await socket?.stop();
+    await db?.close();
     if (dirname(resolve(dir)) === base && basename(dir).startsWith('bfit-beta-e2e-')) await rm(dir, { recursive: true, force: true, maxRetries: 5 });
   }
 });

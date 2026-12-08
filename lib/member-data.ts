@@ -1,5 +1,5 @@
 import type { ChatEntry, ScheduleProposal } from './bana';
-import { demoPlan, mondayOf, shiftDay, weekdayOf, type DayPlan, type MovementStyle } from './plan';
+import { type DayPlan, type MovementStyle } from './plan';
 import type { ProgramWeek } from './onboarding';
 import type { LifeState } from './life-data';
 
@@ -66,19 +66,16 @@ export interface MemberAccount {
   state: MemberState;
 }
 
-export const initialMember: MemberState = { name: 'Hiếu', autoAdjust: false, days: {}, chats: {}, activeChats: {}, decisions: {}, undo: {} };
+export const initialMember: MemberState = { name: '', autoAdjust: false, days: {}, chats: {}, activeChats: {}, decisions: {}, undo: {} };
 const emptyPlan: DayPlan = { activities: [], habits: [] };
 
 export function autonomyOf(member: MemberState) {
   return member.autonomy ?? (member.autoAdjust ? 'assisted' : 'manual');
 }
 
-export function planFor(member: MemberState, day: string, today: string) {
-  const saved = member.days[day];
-  if (saved) return saved;
-  if (member.sample === false) return programBaseline(member, day) ?? emptyPlan;
-  if (!today || day < shiftDay(mondayOf(today), -7) || day > shiftDay(mondayOf(today), 13)) return emptyPlan;
-  return demoPlan(day === today, day === today || day === shiftDay(today, 1) ? undefined : weekdayOf(day));
+export function planFor(member: MemberState, day: string, today?: string): DayPlan;
+export function planFor(member: MemberState, day: string) {
+  return member.days[day] ?? programBaseline(member, day) ?? emptyPlan;
 }
 
 export function programBaseline(member: MemberState, day: string) {

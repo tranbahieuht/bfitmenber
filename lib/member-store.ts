@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
 import { initialMember, type MemberAccount, type MemberState } from './member-data';
 import { localDay, localMinute } from './plan';
 import type { LifeAction } from './server/life-schema';
@@ -8,13 +8,8 @@ import type { TimeLifePlan } from './timelife';
 import { banaStreamType, readBanaStream, type BanaStage } from './bana-stream';
 import type { WorkoutPreview } from './life-data';
 
-const empty = JSON.stringify(initialMember);
-const key = 'bfit-member:v1';
 export const accountChangeKey = 'bfit-account-change:v1';
-let fallback = empty;
-let useFallback = false;
 let account: MemberAccount | null | undefined;
-let accountSnapshot = empty;
 let fetchVersion = 0;
 let queue = Promise.resolve(true);
 let error = '';
@@ -31,34 +26,16 @@ function notifyOtherTabs() {
 function setAccount(next: MemberAccount | null) {
   if (account?.id === next?.id && account && next && account.revision > next.revision) return;
   account = next;
-  accountSnapshot = next ? JSON.stringify(next.state) : empty;
   notify();
-}
-
-function read() {
-  if (account) return accountSnapshot;
-  try { return useFallback ? fallback : localStorage.getItem(key) ?? empty; } catch { return fallback; }
-}
-
-function parse(snapshot: string): MemberState {
-  try { return { ...initialMember, ...JSON.parse(snapshot) }; } catch { return initialMember; }
 }
 
 function subscribe(callback: () => void) {
   listeners.add(callback);
-  function onStorage(event: StorageEvent) {
-    if (event.key === key || event.key === null) callback();
-  }
-  window.addEventListener('storage', onStorage);
-  return () => {
-    listeners.delete(callback);
-    window.removeEventListener('storage', onStorage);
-  };
+  return () => { listeners.delete(callback); };
 }
 
 export function useMember() {
-  const snapshot = useSyncExternalStore(subscribe, read, () => empty);
-  return useMemo(() => parse(snapshot), [snapshot]);
+  return useSyncExternalStore(subscribe, () => account?.state ?? initialMember, () => initialMember);
 }
 
 export function useAccount() {
@@ -91,35 +68,23 @@ export async function refreshAccount(explicit = false) {
     const data: { account: MemberAccount | null } = await response.json();
     if (version === fetchVersion) {
       setAccount(data.account);
-      if (explicit) reportMemberError('');
+      if (explicit || !data.account) reportMemberError('');
     }
     return data.account;
   } catch {
-    if (version === fetchVersion && account === undefined) setAccount(null);
-    if (explicit) reportMemberError('Không thể tải tài khoản. Hãy kiểm tra kết nối và thử lại.');
+    if (version === fetchVersion) {
+      if (account === undefined) setAccount(null);
+      reportMemberError('Không thể tải tài khoản. Hãy kiểm tra kết nối và thử lại.');
+    }
     return undefined;
   }
 }
 
 export function updateMember(update: (previous: MemberState) => MemberState) {
-  if (account) {
-    return accountWrite('/api/member', 'PUT', previous => {
-      const state = update(previous.state);
-      return state === previous.state ? undefined : { state };
-    }).then(Boolean);
-  }
-  if (account === undefined) {
-    reportMemberError('Đang kiểm tra phiên. Hãy thử lại sau khi tải xong.');
-    return Promise.resolve(false);
-  }
-  const previous = parse(read());
-  const next = update(previous);
-  if (next === previous) return Promise.resolve(true);
-  fallback = JSON.stringify(next);
-  try { localStorage.setItem(key, fallback); } catch { useFallback = true; }
-  reportMemberError('');
-  notify();
-  return Promise.resolve(true);
+  return accountWrite('/api/member', 'PUT', previous => {
+    const state = update(previous.state);
+    return state === previous.state ? undefined : { state };
+  }).then(Boolean);
 }
 
 function accountWrite<T extends object = object>(
