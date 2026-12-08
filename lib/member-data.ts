@@ -2,6 +2,8 @@ import type { ChatEntry, ScheduleProposal } from './bana';
 import { type DayPlan, type MovementStyle } from './plan';
 import type { ProgramWeek } from './onboarding';
 import type { LifeState } from './life-data';
+import type { BodyState } from './body';
+import type { CoachState } from './coach';
 
 export type Autonomy = 'manual' | 'assisted' | 'adaptive';
 export type CheckIn = 'busy' | 'balanced' | 'tired';
@@ -54,6 +56,9 @@ export interface MemberState {
   weeks?: Record<string, ProgramWeek>;
   coachDraft?: string;
   life?: LifeState;
+  body?: BodyState;
+  // Admin governance: operating mode, locks and BANA drafts waiting for review.
+  coach?: CoachState;
   // Server-issued, account-scoped capability for a single proposal decision.
   issued?: Record<string, ScheduleProposal>;
 }

@@ -12,18 +12,12 @@ type Choice = readonly [string, string];
 const lifeFields: { title: string; fields: {
   key: keyof LifeProfile; label: string; type?: 'number'; min?: number; max?: number; step?: number; options?: Choice[];
 }[] }[] = [
-  { title: 'Thể chất', fields: [
-    { key: 'age', label: 'Tuổi', type: 'number', min: 13, max: 120 },
-    { key: 'heightCm', label: 'Chiều cao (cm)', type: 'number', min: 100, max: 250, step: .1 },
-    { key: 'weightKg', label: 'Cân nặng (kg)', type: 'number', min: 25, max: 350, step: .1 },
+  // Height, weight, experience, equipment, limits and occupation live in the account Body Profile.
+  { title: 'Tập luyện', fields: [
     { key: 'energyEquationSex', label: 'Giới tính sinh học cho công thức năng lượng', options: [['female', 'Nữ'], ['male', 'Nam']] },
-    { key: 'activity', label: 'Mức độ vận động', options: [['low', 'Ít vận động'], ['moderate', 'Vừa'], ['high', 'Thường xuyên']] },
-    { key: 'experience', label: 'Kinh nghiệm tập', options: [['starting', 'Mới bắt đầu'], ['regular', 'Đã tập đều'], ['experienced', 'Có kinh nghiệm']] },
     { key: 'goal', label: 'Ưu tiên thể chất', options: [['maintain', 'Duy trì'], ['strength', 'Sức mạnh'], ['fitness', 'Thể lực'], ['energy', 'Năng lượng']] },
-    { key: 'equipment', label: 'Không gian và thiết bị', options: [['none', 'Không dùng dụng cụ'], ['home-weights', 'Có tạ tại nhà'], ['gym', 'Có phòng tập']] },
     { key: 'exerciseMinutes', label: 'Số phút tối đa mỗi buổi tập', type: 'number', min: 3, max: 90 },
     { key: 'movementPreference', label: 'Giờ thích tập', options: [['morning', 'Buổi sáng'], ['afternoon', 'Buổi chiều'], ['evening', 'Buổi tối'], ['any', 'Linh hoạt']] },
-    { key: 'movementLimits', label: 'Giới hạn vận động hoặc chấn thương' },
   ] },
   { title: 'Dinh dưỡng', fields: [
     { key: 'favoriteFoods', label: 'Món yêu thích' },
@@ -35,7 +29,6 @@ const lifeFields: { title: string; fields: {
     { key: 'otherFoodLimits', label: 'Dị ứng hoặc giới hạn ăn uống khác' },
   ] },
   { title: 'Nhịp sống và phục hồi', fields: [
-    { key: 'occupation', label: 'Nghề nghiệp hoặc lịch học' },
     { key: 'responsibilities', label: 'Trách nhiệm cá nhân và gia đình' },
     { key: 'commuteMinutes', label: 'Phút di chuyển thường lệ', type: 'number', min: 0, max: 360 },
     { key: 'busy', label: 'Mức độ bận', options: [['low', 'Thoải mái'], ['moderate', 'Vừa'], ['high', 'Bận']] },
@@ -89,12 +82,15 @@ function ProfileEditor({ member }: { member: MemberState }) {
       const raw = String(form.get(field.key) ?? '').trim();
       return raw ? [[field.key, field.type === 'number' ? Number(raw) : raw] as const] : [];
     });
+    // Keep the fields managed on the account page; this form only replaces its own fields.
+    const own = new Set<string>([...lifeFields.flatMap(section => section.fields.map(field => field.key)), 'allergies', 'excludes', 'energyEstimate']);
+    const kept = Object.fromEntries(Object.entries(profile ?? {}).filter(([key]) => !own.has(key)));
     void save({ type: 'profile', profile: {
-      ...Object.fromEntries(fields), allergies: foodRestrictions.filter(value => form.getAll('allergy').includes(value)),
+      ...kept, ...Object.fromEntries(fields), allergies: foodRestrictions.filter(value => form.getAll('allergy').includes(value)),
       excludes: foodRestrictions.filter(value => form.getAll('exclude').includes(value)), energyEstimate: form.has('estimate'),
     } });
   }
-  return <LifePanel title="Hồ sơ lối sống">
+  return <LifePanel title="Dinh dưỡng, tập luyện và nhịp sống">
     <form className={styles.form} onSubmit={submit} key={JSON.stringify(profile)}>
       {lifeFields.map(section => <fieldset key={section.title} disabled={busy}><legend>{section.title}</legend>
         <div className={styles.fields}>
@@ -119,7 +115,7 @@ function ProfileEditor({ member }: { member: MemberState }) {
       </fieldset>)}
       <label className={styles.toggle}><input type="checkbox" name="estimate" defaultChecked={profile?.energyEstimate} />
         Tôi là người trưởng thành khỏe mạnh và muốn xem ước tính năng lượng lúc nghỉ.</label>
-      <div className={styles.actions}><GlassButton className="button-bright" type="submit" disabled={busy}>Lưu hồ sơ</GlassButton>
+      <div className={styles.actions}><GlassButton className="button-bright" type="submit" disabled={busy}>Lưu dinh dưỡng và nhịp sống</GlassButton>
         <a className="glass-button" href="#bat-dau">Giờ làm, ăn và ngủ</a></div>
     </form>
     {output}

@@ -1,6 +1,6 @@
 import { after, NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { allowAuthAttempt, allowResetAttempt, authorizedOrigin, cookieName, createMember, endSession, findAccount, issuePasswordReset, removeAccount, resetMemberPassword, sessionSeconds, startSession, verifyMember } from '../../../lib/server/accounts';
+import { allowAuthAttempt, allowResetAttempt, authorizedOrigin, changeMemberEmail, cookieName, createMember, endSession, findAccount, issuePasswordReset, removeAccount, resetMemberPassword, sessionSeconds, startSession, verifyMember } from '../../../lib/server/accounts';
 import { readJson, withAccountStorage } from '../../../lib/server/http';
 import { resetMailConfig, sendResetMail } from '../../../lib/server/reset-mail';
 
@@ -13,6 +13,7 @@ const bodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('register'), ...login, password: newPassword, name: z.string().trim().min(1).max(40) }),
   z.object({ action: z.literal('logout') }),
   z.object({ action: z.literal('delete-account'), password: login.password }),
+  z.object({ action: z.literal('change-email'), email, password: login.password }),
   z.object({ action: z.literal('forgot-password'), email }),
   z.object({ action: z.literal('reset-password'), token: z.string().regex(/^[A-Za-z0-9_-]{43}$/), password: newPassword }),
 ]);
@@ -51,6 +52,15 @@ const POSTHandler = async (request: NextRequest) => {
   if (input.action === 'logout') {
     await endSession(previous);
     response.cookies.set(cookieName, '', { ...cookie, maxAge: 0 });
+    return response;
+  }
+  if (input.action === 'change-email') {
+    const account = await findAccount(previous);
+    if (!account) return NextResponse.json({ error: 'Hãy đăng nhập lại để xác nhận.' }, { status: 401 });
+    if (!await allowAuthAttempt(account.email)) return NextResponse.json({ error: 'Hãy đợi ít phút trước khi thử lại.' }, { status: 429 });
+    if ((await verifyMember(account.email, input.password))?.id !== account.id) return NextResponse.json({ error: 'Mật khẩu chưa đúng.' }, { status: 403 });
+    if (input.email === account.email) return response;
+    if (!await changeMemberEmail(account.id, input.email)) return NextResponse.json({ error: 'Email này không dùng được.' }, { status: 409 });
     return response;
   }
   if (input.action === 'delete-account') {

@@ -1,23 +1,26 @@
 import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { initialMember, type MemberAccount, type MemberState } from '../member-data';
-import { accountRows, redeemPasswordReset, writeAccountState, type Receipt } from './account-storage';
+import { accountRows, accountTransaction, redeemPasswordReset, writeAccountState, type Receipt } from './account-storage';
+import { stampLocks } from '../coach';
+import { writeLog, writeVersion, type LogEntry, type VersionEntry } from './audit';
+import { writeSummary } from './member-summary';
 
 export const cookieName = 'bfit_session';
 export const sessionSeconds = 7 * 24 * 60 * 60;
 
-function digest(token: string) {
+export function digest(token: string) {
   return createHash('sha256').update(token).digest('hex');
 }
 
-function derive(password: string, salt: string) {
+export function derive(password: string, salt: string) {
   return new Promise<Buffer>((resolve, reject) => {
     scrypt(password, Buffer.from(salt, 'hex'), 32, { N: 32768, r: 8, p: 3, maxmem: 64 * 1024 ** 2 },
       (error, key) => error ? reject(error) : resolve(key));
   });
 }
 
-async function limit(identifier: string, maximum: number, interval: number) {
+export async function limit(identifier: string, maximum: number, interval: number) {
   const now = Date.now();
   const row = await accountRows(`INSERT INTO bfit_member.auth_attempts AS counter (identifier, count, until)
     VALUES ($1, 1, $2) ON CONFLICT(identifier) DO UPDATE SET
@@ -38,14 +41,22 @@ export async function createMember(email: string, password: string, name: string
   const salt = randomBytes(16).toString('hex');
   const verifier = (await derive(password, salt)).toString('hex');
   const state = { ...initialMember, name, sample: false as const };
-  const inserted = await accountRows('INSERT INTO bfit_member.members (id, email, salt, verifier, state) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(email) DO NOTHING RETURNING id',
-    [id, email, salt, verifier, JSON.stringify(state)]);
-  return inserted.length ? { id, verifier } : undefined;
+  const inserted = await accountTransaction(async query => {
+    const rows = await query('INSERT INTO bfit_member.members (id, email, salt, verifier, state) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(email) DO NOTHING RETURNING id',
+      [id, email, salt, verifier, JSON.stringify(state)]);
+    if (rows.length) {
+      await query(`INSERT INTO bfit_member.member_access (member_id, status, created_at, updated_at) VALUES ($1,'active',$2,$2)`, [id, Date.now()]);
+      await writeSummary(query, id, state);
+    }
+    return rows.length > 0;
+  });
+  return inserted ? { id, verifier } : undefined;
 }
 
 export async function verifyMember(email: string, password: string) {
   const [row] = await accountRows<{ id: string; salt: string; verifier: string }>(
-    'SELECT id, salt, verifier FROM bfit_member.members WHERE email = $1', [email]);
+    `SELECT m.id, m.salt, m.verifier FROM bfit_member.members m WHERE m.email = $1
+     AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND a.status = 'locked')`, [email]);
   const calculated = await derive(password, row?.salt ?? '0'.repeat(32));
   const expected = Buffer.from(row?.verifier ?? '00'.repeat(32), 'hex');
   return expected.length === calculated.length && timingSafeEqual(calculated, expected) && row
@@ -57,7 +68,8 @@ export async function startSession(member: { id: string; verifier: string }) {
   const now = Date.now();
   await accountRows('DELETE FROM bfit_member.sessions WHERE expires <= $1', [now]);
   const sessions = await accountRows(`INSERT INTO bfit_member.sessions (digest, member_id, expires)
-    SELECT $1, member_id, $2 FROM (SELECT m.id AS member_id FROM bfit_member.members m WHERE m.id = $3 AND m.verifier = $4 FOR UPDATE OF m) verified
+    SELECT $1, member_id, $2 FROM (SELECT m.id AS member_id FROM bfit_member.members m WHERE m.id = $3 AND m.verifier = $4
+      AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND a.status = 'locked') FOR UPDATE OF m) verified
     RETURNING digest`, [digest(token), now + sessionSeconds * 1000, member.id, member.verifier]);
   return sessions.length ? token : undefined;
 }
@@ -67,14 +79,14 @@ export async function allowResetAttempt(action: 'request' | 'redeem', key: strin
   return await limit(`reset-${action}:total`, 100, interval) && await limit(`reset-${action}:${digest(key)}`, action === 'request' ? 3 : 5, interval);
 }
 
-export async function issuePasswordReset(email: string) {
+export async function issuePasswordReset(email: string, minutes = 30) {
   const token = randomBytes(32).toString('base64url');
   const now = Date.now();
   await accountRows('DELETE FROM bfit_member.password_resets WHERE expires <= $1', [now]);
   const rows = await accountRows(`INSERT INTO bfit_member.password_resets (member_id, digest, expires)
     SELECT id, $2, $3 FROM bfit_member.members WHERE email = $1
     ON CONFLICT(member_id) DO UPDATE SET digest = excluded.digest, expires = excluded.expires
-    RETURNING member_id`, [email, digest(token), now + 30 * 60_000]);
+    RETURNING member_id`, [email, digest(token), now + minutes * 60_000]);
   return rows.length ? token : undefined;
 }
 
@@ -92,9 +104,11 @@ export async function findAccount(token?: string): Promise<MemberAccount | undef
   if (!token || token.length !== 43) return undefined;
   const [row] = await accountRows<{ id: string; email: string; state: string; revision: number }>(
     `SELECT m.id, m.email, m.state, m.revision FROM bfit_member.members m
-     JOIN bfit_member.sessions s ON s.member_id = m.id WHERE s.digest = $1 AND s.expires > $2`, [digest(token), Date.now()]);
+     JOIN bfit_member.sessions s ON s.member_id = m.id WHERE s.digest = $1 AND s.expires > $2
+     AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND a.status = 'locked')`, [digest(token), Date.now()]);
   const configured = process.env.BFIT_BANA_URL || process.env.BFIT_OPENAI_API_KEY && process.env.BFIT_OPENAI_MODEL;
-  return row ? { ...row, state: { ...initialMember, ...JSON.parse(row.state), sample: false }, banaMode: configured ? 'adapter' : 'rules' } : undefined;
+  // Expired coach locks are released whenever the account is loaded.
+  return row ? { ...row, state: stampLocks({ ...initialMember, ...JSON.parse(row.state), sample: false }, Date.now()), banaMode: configured ? 'adapter' : 'rules' } : undefined;
 }
 
 export function actionFingerprint(input: unknown) {
@@ -107,11 +121,29 @@ export async function receiptFor(member: string, request: string) {
   return row;
 }
 
-export function saveState(account: MemberAccount, expected: number, state: MemberState, receipt?: Receipt) {
-  return writeAccountState(account.id, expected, JSON.stringify(state), receipt);
+export interface StateEffects {
+  logs?: LogEntry[];
+  version?: VersionEntry;
+  // Admin writes do not count as member activity.
+  admin?: boolean;
 }
 
-export function allowAccountAction(member: string, scope: 'chat' | 'life', maximum: number) {
+// The single write path for Member state. The summary index, operational log and
+// programme version are written in the same transaction as the state revision.
+export function saveState(account: Pick<MemberAccount, 'id'>, expected: number, state: MemberState, receipt?: Receipt, effects: StateEffects = {}) {
+  return writeAccountState(account.id, expected, JSON.stringify(state), receipt, async query => {
+    await writeSummary(query, account.id, state, !effects.admin);
+    for (const entry of effects.logs ?? []) await writeLog(query, { memberId: account.id, ...entry });
+    if (effects.version) await writeVersion(query, account.id, effects.version);
+  });
+}
+
+export async function changeMemberEmail(memberId: string, email: string) {
+  const rows = await accountRows('UPDATE bfit_member.members SET email = $1 WHERE id = $2 AND NOT EXISTS (SELECT 1 FROM bfit_member.members WHERE email = $1) RETURNING id', [email, memberId]);
+  return rows.length > 0;
+}
+
+export function allowAccountAction(member: string, scope: 'chat' | 'life' | 'photo', maximum: number) {
   return limit(`${scope}:${member}`, maximum, 60_000);
 }
 

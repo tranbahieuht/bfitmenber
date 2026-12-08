@@ -7,6 +7,7 @@ import { AccountStorageUnavailable } from '../../../lib/server/account-storage';
 import { readJson, withAccountStorage } from '../../../lib/server/http';
 import { lifeActionSchema } from '../../../lib/server/life-schema';
 import { runLifeAction } from '../../../lib/server/life-service';
+import { logEvent } from '../../../lib/server/audit';
 
 export const runtime = 'nodejs';
 const headers = { 'Cache-Control': 'no-store' };
@@ -37,10 +38,13 @@ const POSTHandler = async (request: NextRequest) => {
   const now = new Date();
   try {
     const result = runLifeAction(account.state, action, { today: localDay(timeZone, now), minute: localMinute(timeZone, now), at: +now }, requestId);
-    if ('issue' in result) return NextResponse.json({ issue: result.issue, plan: result.plan }, { status: result.status ?? 422, headers });
+    if ('issue' in result) {
+      for (const entry of result.logs ?? []) await logEvent({ memberId: account.id, ...entry });
+      return NextResponse.json({ issue: result.issue, plan: result.plan }, { status: result.status ?? 422, headers });
+    }
     if (result.state === account.state) return NextResponse.json({ account, plan: result.plan, planKey: result.planKey, workout: result.workout }, { headers });
-    if (!await saveState(account, revision, result.state, { requestId, fingerprint, action: action.type })) return conflict();
-    return NextResponse.json({ account: { ...account, state: result.state, revision: revision + 1 }, plan: result.plan }, { headers });
+    if (!await saveState(account, revision, result.state, { requestId, fingerprint, action: action.type }, { logs: result.logs, version: result.version })) return conflict();
+    return NextResponse.json({ account: { ...account, state: result.state, revision: revision + 1 }, plan: result.plan, review: result.review }, { headers });
   } catch (error) {
     if (error instanceof AccountStorageUnavailable) throw error;
     return NextResponse.json({ error: 'Chưa cập nhật được dữ liệu cá nhân. Hãy thử lại.' }, { status: 500, headers });

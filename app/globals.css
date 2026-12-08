@@ -241,6 +241,7 @@ main:focus { outline: none; }
 .sidebar-profile:hover { background-color: #dce7ff12; }
 .sidebar-profile strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-profile strong { font-size: 13px; font-weight: 600; }
+.sidebar-profile small { display: block; margin-top: 2px; color: #aab4c4; font-size: 11px; }
 .sidebar-profile > svg { color: var(--titanium); }
 .account-anchor { position: relative; min-width: 0; }
 .account-sidebar { margin-top: auto; }
@@ -1028,3 +1029,6 @@ main:focus { outline: none; }
     scroll-behavior: auto !important;
   }
 }
+.activity-coach { display: grid; gap: 4px; margin: 2px 0; padding: 9px 11px; border-left: 2px solid #9fb6e0; border-radius: 4px 10px 10px 4px; background: #9fb6e014; font-size: 12px; }
+.activity-coach strong { color: #eef3fb; font-weight: 600; }
+.activity-coach p { margin: 0; color: #c7d0df; line-height: 1.5; }

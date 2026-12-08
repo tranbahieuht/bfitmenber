@@ -5,7 +5,7 @@ import type { CheckIn, MemberState } from '../lib/member-data';
 import type { WorkoutPreview } from '../lib/life-data';
 import { lifeCommand } from '../lib/member-store';
 import { buildProgram, nextProgramStart, type WeeklyReview } from '../lib/onboarding';
-import { categories, clock, formatDay, isProtected, mondayOf, shiftDay } from '../lib/plan';
+import { categories, clock, detailSummary, formatDay, isProtected, mondayOf, shiftDay } from '../lib/plan';
 import { periodProgress, programDay, programPeriods, programWeekday, shortProgramDate, type ProgramDay, type ProgramGroup } from '../lib/program';
 import { GlassButton, GlassSurface } from './glass';
 import { categoryIcons } from './icons';
@@ -96,7 +96,9 @@ function GroupPanel({ day, group, editable, revision, onClose, onToggle }: {
           const skipped = 'skipped' in task && task.skipped;
           const status = skipped ? 'Đã bỏ qua' : task.completed ? 'Đã ghi nhận' : 'Chưa ghi nhận';
           const content = <><span>{task.title}{'start' in task &&
-            <small>{clock(task.start)}{isProtected(task) && ' · Được bảo vệ'}</small>}</span>
+            <small>{clock(task.start)}{isProtected(task) && ' · Được bảo vệ'}{task.adminLock && ' · Người phụ trách đã khóa'}
+              {task.detail && detailSummary(task.detail) && ` · ${detailSummary(task.detail)}`}</small>}
+            {'start' in task && task.detail?.note && <small>{task.detail.note}</small>}</span>
             <span className={styles.taskStatus}>{editable && !skipped
               ? task.completed ? <Check size={17} aria-hidden="true" /> : <Circle size={17} aria-hidden="true" />
               : status}</span></>;
@@ -266,7 +268,10 @@ export function WeeklyProgram({ member, today, requestedDay, revision, onConfirm
           </div>}
         </div>
       </details>
-      {active.kind === 'draft' && revision !== undefined && member.profile && <ProgramReview member={member} today={today} revision={revision} onConfirm={onConfirm} />}
+      {member.coach?.instructions && <p className={`glass-surface ${styles.coachNote}`}><strong>Chỉ dẫn của người phụ trách</strong>{member.coach.instructions}</p>}
+      {active.kind === 'draft' && revision !== undefined && member.profile && (member.coach?.proposals.some(item => item.status === 'pending' && item.week === mondayOf(nextProgramStart(member, today)))
+        ? <p className={`glass-surface ${styles.coachNote}`}><strong>Đang chờ người phụ trách</strong>BANA đã chuẩn bị chương trình tuần mới. Người phụ trách sẽ xem xét và áp dụng.</p>
+        : <ProgramReview member={member} today={today} revision={revision} onConfirm={onConfirm} />)}
     </div>
     {group && <GroupPanel day={day} group={group} editable={date.available && active.kind !== 'draft' && day <= today}
       revision={active.kind === 'saved' ? revision : undefined}

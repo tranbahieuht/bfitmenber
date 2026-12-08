@@ -13,9 +13,14 @@ export function resetMailConfig() {
   }
 }
 
-export async function sendResetMail(config: NonNullable<ReturnType<typeof resetMailConfig>>, email: string, token: string) {
-  const url = new URL(config.app);
+export function resetLink(app: string, token: string) {
+  const url = new URL(app);
   url.hash = `dat-lai-mat-khau?ma=${token}`;
+  return url.href;
+}
+
+export async function sendResetMail(config: NonNullable<ReturnType<typeof resetMailConfig>>, email: string, token: string, kind: 'reset' | 'invite' = 'reset') {
+  const url = new URL(resetLink(config.app, token));
   try {
     const delivered = await fetch(config.endpoint, {
       method: 'POST',
@@ -23,8 +28,10 @@ export async function sendResetMail(config: NonNullable<ReturnType<typeof resetM
       headers: { Authorization: `Bearer ${config.key}`, 'Content-Type': 'application/json' },
       signal: AbortSignal.timeout(8000),
       body: JSON.stringify({
-        from: config.from, to: [email], subject: 'Đặt lại mật khẩu BFit Member',
-        text: `Mở liên kết đặt lại mật khẩu trong 30 phút:\n${url.href}\n\nNếu bạn không yêu cầu, hãy bỏ qua thư này.`,
+        from: config.from, to: [email], subject: kind === 'invite' ? 'Kích hoạt tài khoản BFit Member' : 'Đặt lại mật khẩu BFit Member',
+        text: kind === 'invite'
+          ? `BFit đã tạo tài khoản BFit Member cho bạn. Mở liên kết trong 7 ngày để đặt mật khẩu và kích hoạt:\n${url.href}\n\nNếu bạn không mong đợi thư này, hãy bỏ qua.`
+          : `Mở liên kết đặt lại mật khẩu trong 30 phút:\n${url.href}\n\nNếu bạn không yêu cầu, hãy bỏ qua thư này.`,
       }),
     });
     if (!delivered.ok) console.error('BFit password reset email was rejected by the delivery provider.');

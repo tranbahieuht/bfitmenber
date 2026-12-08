@@ -1,7 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { actionFingerprint, authorizedOrigin, cookieName, findAccount, receiptFor, saveState } from '../../../lib/server/accounts';
-import { dateSchema, memberSchema, profileSchema, reviewSchema } from '../../../lib/server/member-schema';
+import { bodyProfileSchema, dateSchema, memberSchema, profileSchema, reviewSchema } from '../../../lib/server/member-schema';
+import { ageOn } from '../../../lib/body';
+import { coachMode, weekFrozen } from '../../../lib/coach';
+import { draftProgram } from '../../../lib/program-governance';
+import { mondayOf } from '../../../lib/plan';
+import type { LogEntry } from '../../../lib/server/audit';
 import { readJson, withAccountStorage } from '../../../lib/server/http';
 import { attachProgram, hasUpcomingProgram, nextProgramStart, profileIssue } from '../../../lib/onboarding';
 import { decideSchedule, reverseSchedule } from '../../../lib/member-actions';
@@ -20,7 +25,8 @@ const identity = { accountId: z.uuid(), revision: z.number().int().nonnegative()
 const minute = z.number().int().min(0).max(1439);
 const workTitle = z.string().trim().min(1).max(80).regex(/^[^\r\n]+$/);
 const command = z.discriminatedUnion('action', [
-  z.object({ ...identity, action: z.literal('profile'), profile: profileSchema, lifeProfile: lifeProfileSchema.optional() }),
+  z.object({ ...identity, action: z.literal('profile'), profile: profileSchema, lifeProfile: lifeProfileSchema.optional(),
+    name: z.string().trim().min(1).max(40).optional(), body: bodyProfileSchema.optional() }),
   z.object({ ...identity, action: z.literal('program'), start: dateSchema, expectedRevision: z.number().int().nonnegative(),
     profile: profileSchema.optional(), lifeProfile: lifeProfileSchema.optional(), review: reviewSchema.optional() }),
   z.object({ ...identity, action: z.literal('decide'), id: z.uuid(), accept: z.boolean() }),
@@ -51,8 +57,9 @@ const PUTHandler = async (request: NextRequest) => {
   if (!manualEditsAllowed(account.state, incoming, today)) {
     return NextResponse.json({ error: 'Thay đổi chạm vào lịch cố định, giờ nghỉ hoặc nội dung chương trình được bảo vệ.', account }, { status: 422, headers });
   }
-  const { profile, chats, decisions, undo, history, weeks, issued, life } = account.state;
-  const state = addNotices({ ...incoming, profile, chats, decisions, undo, history, weeks, issued, life }, today, localMinute(zone, now), +now);
+  // Server-owned sections are never replaced by a whole-state client write.
+  const { profile, chats, decisions, undo, history, weeks, issued, life, body: bodyState, coach } = account.state;
+  const state = addNotices({ ...incoming, profile, chats, decisions, undo, history, weeks, issued, life, body: bodyState, coach }, today, localMinute(zone, now), +now);
   if (!await saveState(account, revision, state)) {
     return NextResponse.json({ error: 'Dữ liệu đã thay đổi ở phiên khác. Hãy thử lại trên lịch mới nhất.', account: await findAccount(token) ?? null }, { status: 409, headers });
   }
@@ -80,6 +87,8 @@ const PATCHHandler = async (request: NextRequest) => {
   let state = account.state;
   let decision: string | undefined;
   let changedIds: string[] | undefined;
+  let pendingReview = false;
+  const logs: Omit<LogEntry, 'memberId'>[] = [];
   const zone = lifeTimeZone(state.life);
   const now = new Date();
   const today = localDay(zone, now);
@@ -91,15 +100,41 @@ const PATCHHandler = async (request: NextRequest) => {
     if (issue) return NextResponse.json({ error: issue }, { status: 422, headers });
     state = { ...state, profile };
     const clock = { today, minute: currentMinute, at: +now };
-    if (action.lifeProfile) {
-      const result = runLifeAction(state, { type: 'profile', profile: action.lifeProfile }, clock, account.id);
+    if (action.action === 'profile' && action.name) state = { ...state, name: action.name };
+    if (action.action === 'profile' && action.body) {
+      const previous = state.body?.profile ?? {};
+      const next = { ...action.body, startingAt: previous.startingAt, photoConsentAt: previous.photoConsentAt };
+      if (next.startingKg !== undefined && (next.startingKg !== previous.startingKg || !next.startingAt)) next.startingAt = previous.startingAt ?? +now;
+      if (Boolean(next.sharePhotos) !== Boolean(previous.sharePhotos)) {
+        next.photoConsentAt = +now;
+        logs.push({ actor: 'member', source: 'MEMBER', event: 'consent.photos', outcome: 'info',
+          summary: next.sharePhotos ? 'Thành viên đồng ý chia sẻ ảnh body với người phụ trách.' : 'Thành viên rút lại đồng ý chia sẻ ảnh body.' });
+      }
+      state = { ...state, body: { ...state.body, profile: Object.fromEntries(Object.entries(next).filter(([, value]) => value !== undefined)) } };
+    }
+    const lifeProfile = action.lifeProfile && state.body?.profile?.birthDate
+      ? { ...action.lifeProfile, age: ageOn(state.body.profile.birthDate, today) } : action.lifeProfile;
+    if (lifeProfile && (lifeProfile.age ?? 13) < 13) return NextResponse.json({ error: 'BFit Member dành cho người từ 13 tuổi.' }, { status: 422, headers });
+    if (lifeProfile) {
+      const result = runLifeAction(state, { type: 'profile', profile: lifeProfile }, clock, account.id);
       if ('issue' in result) return NextResponse.json({ error: result.issue }, { status: result.status ?? 422, headers });
       state = result.state;
     } else if (profile.limits.trim()) state = protectFutureMovement(state, clock);
     if (action.action === 'program') {
       if (action.expectedRevision !== account.revision || action.start !== nextProgramStart(state, today) ||
         state.weeks?.[action.start] || hasUpcomingProgram(state, today)) return conflict();
-      state = attachProgram(state, profile, action.start, today, +now, action.review);
+      if (coachMode(state) === 'MANUAL' || weekFrozen(state, mondayOf(action.start), +now)) {
+        // The coach manages this programme: BANA prepares a draft for review instead.
+        const drafted = draftProgram(state, action.start, today, +now, 'member');
+        if ('issue' in drafted) return NextResponse.json({ error: drafted.issue }, { status: 422, headers });
+        state = drafted.state;
+        pendingReview = true;
+        logs.push({ actor: 'BANA', source: 'BANA', event: 'program.draft', outcome: 'pending', summary: `Tuần ${mondayOf(action.start)}: ${drafted.proposal.summary} Chờ người phụ trách duyệt.` });
+      } else {
+        state = attachProgram(state, profile, action.start, today, +now, action.review);
+        logs.push({ actor: 'BANA', source: 'BANA', event: 'program.generate', outcome: 'ok',
+          summary: `Tuần bắt đầu ${action.start}: ${state.weeks?.[action.start]?.overview?.changes ?? state.weeks?.[action.start]?.overview?.focus ?? 'Tạo chương trình mới.'}` });
+      }
     }
   } else if (action.action === 'work-block') {
     const result = saveWorkBlock(state, action.day, today, currentMinute, action, +now);
@@ -114,6 +149,8 @@ const PATCHHandler = async (request: NextRequest) => {
     const elapsed = draft.day === today && draft.changes.some(({ before, after }) =>
       after.start < currentMinute || before && before.start + before.duration <= currentMinute);
     const result = decideSchedule(state, draft, action.accept, today, Date.now(), elapsed);
+    if (result.blocked) logs.push({ actor: 'BANA', source: 'BANA', event: 'chat.proposal', outcome: 'rejected',
+      summary: `Ngày ${draft.day}: thay đổi không được áp dụng vì người phụ trách đã khóa (${result.blocked.scope}).` });
     const issued = { ...result.state.issued };
     delete issued[draft.id];
     state = { ...result.state, issued };
@@ -125,8 +162,8 @@ const PATCHHandler = async (request: NextRequest) => {
     changedIds = result.draft?.changes.flatMap(change => change.before ? [change.before.id] : []);
   }
   state = addNotices(state, today, currentMinute, +now, action.action === 'work-block' && action.day === today || decision === 'applied');
-  if (!await saveState(account, account.revision, state, receipt)) return conflict();
-  return NextResponse.json({ account: { ...account, revision: account.revision + 1, state }, decision, changedIds }, { headers });
+  if (!await saveState(account, account.revision, state, receipt, { logs })) return conflict();
+  return NextResponse.json({ account: { ...account, revision: account.revision + 1, state }, decision, changedIds, pendingReview }, { headers });
 }
 export const GET = withAccountStorage(GETHandler);
 export const PUT = withAccountStorage(PUTHandler);

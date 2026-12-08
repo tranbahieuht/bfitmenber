@@ -1,6 +1,7 @@
 import { planFor, programBaseline, type MemberProfile, type MemberState } from './member-data';
 import { clock, isSleep, isWorkActivity, minutesOf, mondayOf, ordered, overlaps, progress, protectedSlots, shiftDay, weekdayOf, type Activity, type ContentId, type DayPlan } from './plan';
 import { confirmedMovementWindow, movementWindow, recoveryStatus } from './wellness';
+import { coachMode, weekFrozen } from './coach';
 
 export const blankProfile: MemberProfile = {
   goal: '', routine: '', workStart: '', workEnd: '', fixed: '', movement: '', meals: '', sleepStart: '', sleepEnd: '', limits: '',
@@ -111,6 +112,8 @@ export function attachProgram(member: MemberState, profile: MemberProfile, start
 
 export function stageProgramForDay(member: MemberState, day: string, today: string, at: number) {
   if (!member.profile || day < today || programBaseline(member, day) || hasUpcomingProgram(member, today)) return member;
+  // MANUAL members receive new weeks from their coach, and a locked week is never generated.
+  if (coachMode(member) === 'MANUAL' || weekFrozen(member, mondayOf(day), at)) return member;
   const start = nextProgramStart(member, today);
   return day >= start && mondayOf(day) === mondayOf(start) ? attachProgram(member, member.profile, start, today, at) : member;
 }
@@ -142,15 +145,20 @@ export function buildProgram(member: MemberState, profile: MemberProfile, start:
   const warnings = new Set<string>();
   const periodStart = mondayOf(start);
   const recent = previousWeekSummary(member, start, shiftDay(asOf, 1));
+  // The latest weekly check-in review (within two weeks) guides the next week when the
+  // member has not chosen a focus explicitly.
+  const checkIn = Object.entries(member.body?.weeks ?? {}).filter(([week, entry]) => week <= mondayOf(asOf) && entry.review &&
+    week >= shiftDay(periodStart, -14)).sort(([a], [b]) => a.localeCompare(b)).at(-1)?.[1].review;
+  const focus = review?.focus ?? checkIn?.focus;
   const tired = recent.checkIns.filter(value => value === 'tired').length;
   const busy = recent.checkIns.filter(value => value === 'busy').length;
   const feedback = [review?.challenge, review?.upcoming, ...recent.notes].filter(Boolean).join(' ').toLocaleLowerCase('vi');
   const changingSchedule = /\bdeadline\b|bận|tăng ca|công tác|ca đêm|đổi ca|thiếu thời gian|lịch dày/u.test(feedback);
   const recovery = recoveryStatus(member, asOf);
-  const needsRest = review?.focus === 'rest' || tired >= 2 || recovery === 'rest' || /thiếu ngủ|mất ngủ|kiệt sức|quá mệt/u.test(feedback);
+  const needsRest = focus === 'rest' || tired >= 2 || recovery === 'rest' || /thiếu ngủ|mất ngủ|kiệt sức|quá mệt/u.test(feedback);
   const harderThanPlanned = Object.entries(member.life?.feedback ?? {}).filter(([day]) => day <= asOf && day >= shiftDay(asOf, -6))
     .flatMap(([, values]) => Object.values(values)).filter(item => item.status === 'hard' || item.status === 'no-time' || item.status === 'tired').length;
-  const lighter = !needsRest && (review?.focus === 'lighter' || tired === 1 || busy >= 2 || harderThanPlanned >= 2 ||
+  const lighter = !needsRest && (focus === 'lighter' || tired === 1 || busy >= 2 || harderThanPlanned >= 2 ||
     changingSchedule || recovery === 'lighter' || (recent.total > 0 && recent.completed / recent.total < 0.5));
   const fixed = fixedSlots(profile.fixed) ?? [];
   const sleep = timing(profile.sleepStart, profile.sleepEnd);
@@ -158,8 +166,11 @@ export function buildProgram(member: MemberState, profile: MemberProfile, start:
   const style = profile.movementStyle ?? 'rest';
   const hasConstraints = Boolean(profile.limits.trim() || member.life?.profile?.movementLimits?.trim());
   const dayCount = 7 - ((weekdayOf(start) + 6) % 7);
+  const physicalProfile = member.life?.profile;
+  // Members who move little day to day and are new to training start with at most three sessions.
+  const ceiling = physicalProfile?.activity === 'low' && physicalProfile.experience !== 'experienced' ? 3 : 5;
   const frequency = style === 'rest' || needsRest || hasConstraints ? 0
-    : Math.max(0, Math.min(dayCount, 5, (profile.movementDays ?? 0) - (lighter ? 1 : 0)));
+    : Math.max(0, Math.min(dayCount, ceiling, (profile.movementDays ?? 0) - (lighter ? 1 : 0)));
   const movementDays = new Set(Array.from({ length: frequency }, (_, index) => Math.floor(index * dayCount / frequency)));
   const meals = [['breakfast', 'Bữa sáng', profile.breakfast], ['lunch', 'Bữa trưa', profile.lunch], ['dinner', 'Bữa tối', profile.dinner]] as const;
   if (hasConstraints && style !== 'rest') warnings.add('Buổi vận động đang chờ xác nhận các giới hạn bạn đã ghi.');
@@ -263,6 +274,8 @@ export function buildProgram(member: MemberState, profile: MemberProfile, start:
     days[day] = { activities: ordered(activities), habits: [
       { id: 'program-hydration', title: 'Bổ sung nước đều trong ngày', category: 'nutrition', completed: false },
       { id: 'program-pause', title: 'Khoảng lặng để thở chậm', category: 'wellbeing', completed: false },
+      ...(member.body?.profile?.workNature === 'desk' && work && profile.workDays?.includes(weekday)
+        ? [{ id: 'program-stand', title: 'Đứng dậy đi lại nhẹ sau mỗi giờ ngồi', category: 'movement' as const, completed: false }] : []),
     ] };
   }
 
@@ -286,6 +299,7 @@ export function buildProgram(member: MemberState, profile: MemberProfile, start:
       insight,
       (needsRest || lighter) && profile.goal.trim() && `Mục tiêu dài hạn của bạn · ${profile.goal.trim()}`,
       review?.worked.trim() && `Bạn muốn giữ · ${review.worked.trim()}`,
+      !review && checkIn && checkIn.focus !== 'keep' && checkIn.findings[0],
       hasConstraints && 'Buổi tập sẽ chờ xác nhận các giới hạn đã ghi.',
     ].filter(Boolean).join(' '),
     changes,

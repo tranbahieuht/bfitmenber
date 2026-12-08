@@ -3,10 +3,12 @@ import { autonomyOf, planFor, type MemberState } from './member-data';
 import { ordered, overlaps, isProtected, protectedSlots, type DayPlan } from './plan';
 import { nextDayRestCarry, stageProgramForDay } from './onboarding';
 import { unavailableSlots } from './timelife';
+import { coachMode, proposalBlocked, type CoachLock } from './coach';
 
 export function allowsAutomaticChange(member: MemberState, draft: ScheduleProposal) {
   const mode = autonomyOf(member);
-  if (mode === 'manual') return false;
+  // In MANUAL operation BANA may only suggest; the member or coach decides.
+  if (mode === 'manual' || coachMode(member) === 'MANUAL') return false;
   if (draft.minor) return true;
   return mode === 'adaptive' && draft.changes.every(({ before, after }) =>
     before && before.window && !before.locked && before.category !== 'recovery' && before.duration === after.duration && before.content === after.content &&
@@ -39,8 +41,11 @@ export function validateSchedule(member: MemberState, draft: ScheduleProposal, t
   return active.some((item, index) => index > 0 && overlaps(item, active[index - 1])) ? undefined : { ...updated, activities };
 }
 
-export function decideSchedule(member: MemberState, draft: ScheduleProposal, accept: boolean, today: string, now: number, elapsed = false): { state: MemberState; decision: ProposalDecision } {
+export function decideSchedule(member: MemberState, draft: ScheduleProposal, accept: boolean, today: string, now: number, elapsed = false): { state: MemberState; decision: ProposalDecision; blocked?: CoachLock } {
   if (member.decisions[draft.id]) return { state: member, decision: 'duplicate' };
+  // Coach locks are checked when the change is applied, not only when it was suggested.
+  const blocked = accept ? proposalBlocked(member, draft.day, [...draft.changes, ...(draft.workFrames?.after ?? []).map(after => ({ after }))], now) : undefined;
+  if (blocked) return { state: { ...member, decisions: { ...member.decisions, [draft.id]: 'stale' } }, decision: 'stale', blocked };
   const mayApply = accept && !elapsed && draft.day >= today;
   const work = draft.changes.some(change => change.after.origin === 'member' && !change.after.category);
   const scheduledMember = mayApply && work ? stageProgramForDay(member, draft.day, today, now) : member;

@@ -1,0 +1,55 @@
+# Body tracking, BFit Admin and programme governance
+
+## Data model
+
+The member state (`bfit_member.members.state`, guarded by `revision`) stays the single source of truth. Every write goes through `saveState`, which in the same transaction refreshes the admin summary, appends operational log entries and, for programme changes, writes a version.
+
+| Data | Where | Notes |
+| --- | --- | --- |
+| Body profile | `state.body.profile` | Birth date, optional gender, target/starting weight, training place, equipment notes, work nature, photo-sharing consent and its time. |
+| Weekly check-ins | `state.body.weeks[monday]` | Weeks start on Monday in Asia/Ho_Chi_Minh. Re-updating a week merges into the same entry; earlier weeks are never rewritten. |
+| Current weight | `state.life.profile.weightKg` | `recordWeight` writes the week entry and this value together, so profile, progress, BANA and admin read one number. |
+| Coach governance | `state.coach` | Mode (AUTO/HYBRID/MANUAL), locks, BANA proposals, instructions. |
+| Coach detail on activities | `activity.detail`, `activity.adminLock` | Exercise, sets, reps, intensity, rest, note; the lock stamp. Members can read but not change them. |
+| Photos | `bfit_member.body_photos` | JPEG bytes, one per member, week and angle (`UNIQUE`). ≤ 2 MB. |
+| Admin list index | `bfit_member.member_summaries` | Derived; rebuilt on every write. |
+| History | `program_versions`, `operational_log` | Actor, time, source (MEMBER/BANA/ADMIN), outcome, reason, before/after snapshots. |
+
+BMI is shown only for members aged 18 or over, as a reference. Nothing is inferred from photos.
+
+## Photos and privacy
+
+- Uploads are re-encoded in the browser (≤ 1600 px, JPEG) and verified again on the server: JPEG structure and dimensions are checked and EXIF/XMP/ICC/comment segments are removed, so location and device data are dropped. 20 uploads per 10 minutes per member.
+- Photos are never public. `/api/body/photo` requires an HMAC signature valid for 5 minutes **and** either the owner's session or an admin with access to that member whose member has enabled sharing. Every admin view is logged as `access.photo`. Responses are `private, no-store`.
+- Retention: a photo stays until the member replaces it for the same week and angle, deletes it, or the account is deleted (rows cascade). Photos and personal data are not used to train AI; the optional external BANA adapter receives only minimal schedule data and only after the member opts in.
+
+## Admin access
+
+- Admin identities live in `admin_users`, separate from members. Passwords are scrypt verifiers; a TOTP code is required at every sign-in and each code is accepted once. Sessions last 12 hours in an `HttpOnly`, `SameSite=Strict` cookie, are deleted on sign-out and on password change.
+- Roles: **owner** (all members, coach management, permanent deletion) and **coach** (assigned members only). Unassigned and unknown members both return 404.
+- Every admin page checks the session on the server before reading data. Every admin API checks origin, session, rate limit (240/min), role and member access.
+- Admins never see passwords. Members are created as *invited* with a random verifier; the member sets a password through a single-use link valid 7 days. Without mail configuration the link is shown once to the admin.
+- Admins do not receive private BANA conversations, journal reflections or decision tokens (`adminView`).
+- Locking an account ends its sessions and pending reset links. Permanent deletion needs a recorded deletion request, the owner role and the member's email as confirmation; the audit entry is kept without the member reference.
+
+## Programme governance
+
+- **AUTO** – BANA builds and optimises. **HYBRID** (default once a coach intervenes) – BANA optimises around locks and instructions. **MANUAL** – BANA drafts proposals that wait for review.
+- Locks cover an activity, a day, a category for a week, or a whole week, with an optional expiry. Locked activities are stamped `locked`, so every existing BANA path refuses to change them; expired locks are released on the next read. Locks never bypass safety checks.
+- `checkPlan` validates admin edits: no overlaps, no removed or shortened sleep (7 h, 8 h under 18), no fewer meals, no hard intensity when the member reported limits, at most 120 minutes of movement per day. Warnings cover new sessions with limits, low-recovery weeks and long work days.
+- Proposals and regenerations never touch the live schedule until approved. If building fails, the last valid programme stays in place and the error is logged for BANA Monitoring.
+- Every admin save carries `expectedRevision`. A newer change by the member or BANA returns 409 with the latest data; nothing is overwritten.
+- Restoring a version re-applies its "before" snapshot for today and later days and records a new version.
+
+## Weekly check-in and BANA
+
+`weeklyReview` reads weight history, energy, sleep, programme fit, difficulties, completion and limits. It changes the next week's intensity only on sustained or combined signals, never on one weigh-in, never changes the weight target, and flags rapid weight change for human support instead of reacting. In MANUAL mode or a frozen week the result is a pending proposal.
+
+## Bootstrap and operations
+
+1. Apply migrations: `BFIT_POSTGRES_URL=… npm run db:migrate`.
+2. Create the owner: `BFIT_POSTGRES_URL=… npm run admin:create -- --email owner@your-domain`. A second owner requires `--allow-additional-owner`.
+3. Optional: set `BFIT_MEDIA_SECRET` (32+ characters) in Vercel; otherwise a key is generated in `app_keys`.
+4. Configure `BFIT_APP_ORIGIN`, `BFIT_RESET_MAIL_KEY` and `BFIT_RESET_MAIL_FROM` so invitations and resets are mailed.
+
+PostgreSQL row-level security is enabled on the new tables with no policies, and `PUBLIC` privileges are revoked: only the application's owning role can read them. Keep that role server-side.

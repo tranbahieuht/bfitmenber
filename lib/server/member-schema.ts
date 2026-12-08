@@ -1,21 +1,29 @@
 import { z } from 'zod';
-import { contentIds, movementStyles, ordered, validDay } from '../plan';
+import { contentIds, intensities, movementStyles, ordered, validDay } from '../plan';
+import { genders, trainingPlaces, workNatures } from '../body';
 
 export const dateSchema = z.string().refine(validDay);
 const key = z.string().max(100).regex(/^[\w/-]+$/);
 const id = z.string().max(80).regex(/^[\w-]+$/);
 const minute = z.number().int().min(0).max(1439);
 const category = z.enum(['movement', 'nutrition', 'wellbeing', 'recovery']);
-const activity = z.object({
+export const activityDetailSchema = z.strictObject({
+  exercise: z.string().trim().max(80).optional(), sets: z.number().int().min(1).max(20).optional(),
+  reps: z.string().trim().max(20).optional(), intensity: z.enum(intensities).optional(),
+  restSeconds: z.number().int().min(0).max(900).optional(), note: z.string().trim().max(300).optional(),
+});
+export const activity = z.object({
   id, title: z.string().min(1).max(100), icon: z.enum(['sunrise', 'laptop', 'lunch', 'movement', 'dinner', 'moon', 'meeting', 'event', 'work']),
   start: minute, duration: z.number().int().min(1).max(1439),
   completed: z.boolean(), skipped: z.boolean().optional(), locked: z.boolean().optional(), category: category.optional(),
   kind: z.enum(['personal', 'work', 'focus', 'meeting']).optional(), origin: z.literal('member').optional(),
   content: z.enum(contentIds).optional(), protection: z.enum(['fixed', 'sleep']).optional(),
   window: z.tuple([minute, z.number().int().min(1).max(1440)]).refine(([start, end]) => start < end).optional(),
+  detail: activityDetailSchema.optional(),
+  adminLock: z.strictObject({ id: z.string().max(80), until: z.number().int().positive().optional(), prior: z.literal(true).optional() }).optional(),
 });
-const habit = z.object({ id, title: z.string().min(1).max(100), category, completed: z.boolean() });
-const plan = z.object({ activities: z.array(activity).max(288), habits: z.array(habit).max(288), observed: z.array(category).max(4).optional() }).refine(value => {
+export const habit = z.object({ id, title: z.string().min(1).max(100), category, completed: z.boolean() });
+export const plan = z.object({ activities: z.array(activity).max(288), habits: z.array(habit).max(288), observed: z.array(category).max(4).optional() }).refine(value => {
   const ids = [...value.activities, ...value.habits].map(item => item.id);
   if (new Set(ids).size !== ids.length) return false;
   const slots = ordered(value.activities.filter(item => !item.skipped));
@@ -58,4 +66,12 @@ export const memberSchema = z.object({
   checkIns: z.record(dateSchema, z.enum(['busy', 'balanced', 'tired'])).optional(),
   reflections: z.record(dateSchema, field).optional(),
   coachDraft: field.optional(),
+});
+
+const kilograms = z.number().min(25).max(350).multipleOf(0.1);
+export const bodyProfileSchema = z.strictObject({
+  birthDate: z.string().refine(validDay).refine(day => day >= '1900-01-01' && day <= new Date().toISOString().slice(0, 10)).optional(),
+  gender: z.enum(genders).optional(), targetKg: kilograms.optional(), startingKg: kilograms.optional(),
+  trainingPlace: z.enum(trainingPlaces).optional(), equipmentNotes: field.optional(), workNature: z.enum(workNatures).optional(),
+  sharePhotos: z.boolean().optional(),
 });

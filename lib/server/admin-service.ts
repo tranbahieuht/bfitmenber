@@ -1,0 +1,218 @@
+import { randomBytes, randomUUID } from 'node:crypto';
+import { bodyWeek, recordWeight } from '../body';
+import { stampLocks } from '../coach';
+import { initialMember, type MemberState } from '../member-data';
+import { blankProfile } from '../onboarding';
+import type { LifeProfile } from '../life-data';
+import { accountRows, accountTransaction } from './account-storage';
+import { issuePasswordReset, saveState, type StateEffects } from './accounts';
+import type { Admin } from './admin-auth';
+import { assignedMembers } from './admin-auth';
+import { readLogs, writeLog, type LogEntry } from './audit';
+import { listPhotos, signedPhotoUrl } from './body-photos';
+import { summarize, writeSummary, type MemberSummary } from './member-summary';
+import { resetLink, resetMailConfig, sendResetMail } from './reset-mail';
+
+export type AccessStatus = 'active' | 'invited' | 'locked';
+
+export interface MemberRow {
+  id: string;
+  email: string;
+  status: AccessStatus;
+  createdAt?: number;
+  deletionRequestedAt?: number;
+  summary: MemberSummary;
+}
+
+type RawMember = { id: string; email: string; status: string | null; created_at: number | string | null;
+  deletion_requested_at: number | string | null; summary: string | null; state?: string };
+
+function memberFilter(ids: string[] | undefined, values: (string | number)[]) {
+  if (!ids) return '';
+  if (!ids.length) return ' AND 1 = 0';
+  const start = values.length;
+  values.push(...ids);
+  return ` AND m.id IN (${ids.map((_, index) => `$${start + index + 1}`).join(',')})`;
+}
+
+export async function listMembers(admin: Admin): Promise<MemberRow[]> {
+  const values: (string | number)[] = [];
+  const scope = memberFilter(await assignedMembers(admin), values);
+  const rows = await accountRows<RawMember>(`SELECT m.id, m.email, a.status, a.created_at, a.deletion_requested_at, s.summary
+    FROM bfit_member.members m LEFT JOIN bfit_member.member_access a ON a.member_id = m.id
+    LEFT JOIN bfit_member.member_summaries s ON s.member_id = m.id WHERE 1 = 1${scope} ORDER BY m.email LIMIT 2000`, values);
+  // Accounts created before the summary index existed are summarised on first read.
+  const missing = rows.filter(row => !row.summary).map(row => row.id);
+  const states = new Map<string, MemberSummary>();
+  for (const id of missing) {
+    const [row] = await accountRows<{ state: string }>('SELECT state FROM bfit_member.members WHERE id = $1', [id]);
+    if (row) {
+      const summary = summarize({ ...initialMember, ...JSON.parse(row.state) }, Date.now());
+      states.set(id, { ...summary, lastActive: 0 });
+    }
+  }
+  return rows.map(row => ({
+    id: row.id, email: row.email, status: (row.status ?? 'active') as AccessStatus,
+    createdAt: row.created_at === null ? undefined : Number(row.created_at),
+    deletionRequestedAt: row.deletion_requested_at === null ? undefined : Number(row.deletion_requested_at),
+    summary: row.summary ? JSON.parse(row.summary) : states.get(row.id)!,
+  }));
+}
+
+export async function dashboard(admin: Admin) {
+  const members = await listMembers(admin);
+  const now = Date.now();
+  const week = bodyWeek(new Date(now));
+  const ids = admin.role === 'owner' ? undefined : members.map(member => member.id);
+  const banaErrors = (await readLogs({ source: 'BANA', outcome: 'error', members: ids, limit: 200 })).filter(row => row.at > now - 7 * 86_400_000);
+  const rejected = (await readLogs({ source: 'BANA', outcome: 'rejected', members: ids, limit: 200 })).filter(row => row.at > now - 7 * 86_400_000);
+  return {
+    total: members.length,
+    active: members.filter(member => member.status === 'active' && member.summary.lastActive > now - 7 * 86_400_000).length,
+    fresh: members.filter(member => (member.createdAt ?? 0) > now - 14 * 86_400_000).length,
+    noCheckIn: members.filter(member => member.status === 'active' && (member.summary.checkInWeek ?? '') < week),
+    attention: members.filter(member => member.summary.attention.length > 0),
+    review: members.filter(member => member.summary.pending > 0),
+    adjusting: members.filter(member => member.summary.supervised && (member.summary.locks > 0 || member.summary.mode !== 'AUTO')),
+    banaErrors, rejected,
+    recent: await readLogs({ members: ids, limit: 12 }),
+    members,
+  };
+}
+
+export interface MemberRecord { id: string; email: string; revision: number; state: MemberState; status: AccessStatus;
+  createdAt?: number; deletionRequestedAt?: number }
+
+export async function loadMember(id: string): Promise<MemberRecord | undefined> {
+  const [row] = await accountRows<RawMember & { revision: number; state: string }>(`SELECT m.id, m.email, m.revision, m.state, a.status, a.created_at,
+    a.deletion_requested_at FROM bfit_member.members m LEFT JOIN bfit_member.member_access a ON a.member_id = m.id WHERE m.id = $1`, [id]);
+  if (!row) return undefined;
+  return {
+    id: row.id, email: row.email, revision: Number(row.revision), status: (row.status ?? 'active') as AccessStatus,
+    state: stampLocks({ ...initialMember, ...JSON.parse(row.state), sample: false }, Date.now()),
+    createdAt: row.created_at === null ? undefined : Number(row.created_at),
+    deletionRequestedAt: row.deletion_requested_at === null ? undefined : Number(row.deletion_requested_at),
+  };
+}
+
+// What an admin client receives. Private BANA conversations, journal reflections and
+// one-time decision capabilities never leave the server through the admin console.
+export type AdminMemberView = Omit<MemberRecord, 'state'> & { state: Omit<MemberState, 'chats' | 'activeChats' | 'coachDraft' | 'reflections' | 'issued' | 'undo'> };
+
+export function adminView(record: MemberRecord): AdminMemberView {
+  const { chats: _chats, activeChats: _active, coachDraft: _draft, reflections: _reflections, issued: _issued, undo: _undo, ...state } = record.state;
+  void [_chats, _active, _draft, _reflections, _issued, _undo];
+  return { ...record, state };
+}
+
+export async function memberVersions(id: string) {
+  const rows = await accountRows<{ id: string; revision: number | string; actor: string; source: string; reason: string; at: number | string }>(
+    'SELECT id, revision, actor, source, reason, at FROM bfit_member.program_versions WHERE member_id = $1 ORDER BY revision DESC LIMIT 60', [id]);
+  return rows.map(row => ({ ...row, revision: Number(row.revision), at: Number(row.at) }));
+}
+
+export async function readVersion(memberId: string, versionId: string) {
+  const [row] = await accountRows<{ revision: number | string; before_state: string; after_state: string }>(
+    'SELECT revision, before_state, after_state FROM bfit_member.program_versions WHERE member_id = $1 AND id = $2', [memberId, versionId]);
+  return row && { revision: Number(row.revision), before: JSON.parse(row.before_state), after: JSON.parse(row.after_state) };
+}
+
+// Photos are listed for a coach only after the member has agreed to share them.
+export async function sharedPhotos(record: MemberRecord) {
+  if (!record.state.body?.profile?.sharePhotos) return [];
+  const photos = await listPhotos(record.id);
+  return Promise.all(photos.map(async photo => ({ ...photo, url: await signedPhotoUrl(photo.id) })));
+}
+
+export async function adminWrite(admin: Admin, record: MemberRecord, expected: number, state: MemberState, effects: Omit<StateEffects, 'admin'>) {
+  return saveState({ id: record.id }, expected, state, undefined, { ...effects, admin: true,
+    logs: (effects.logs ?? []).map(entry => ({ ...entry, actor: entry.source === 'ADMIN' ? admin.email : entry.actor })) });
+}
+
+export interface NewMember { email: string; name: string; goal?: string; occupation?: string; heightCm?: number; weightKg?: number; limits?: string }
+
+// Creates an invited account. The password is set by the member through the
+// single-use activation link; nobody else knows it.
+export async function createInvitedMember(admin: Admin, input: NewMember) {
+  const id = randomUUID();
+  const salt = randomBytes(16).toString('hex');
+  const verifier = randomBytes(32).toString('hex');
+  const now = Date.now();
+  const life: LifeProfile = Object.fromEntries(Object.entries({ occupation: input.occupation, heightCm: input.heightCm,
+    movementLimits: input.limits }).filter(([, value]) => value !== undefined && value !== ''));
+  let state: MemberState = { ...initialMember, name: input.name, sample: false,
+    ...(input.goal ? { profile: { ...blankProfile, goal: input.goal, limits: input.limits ?? '' } } : {}),
+    ...(Object.keys(life).length ? { life: { profile: life } } : {}) };
+  if (input.weightKg) state = recordWeight(state, input.weightKg, now);
+  const created = await accountTransaction(async query => {
+    const rows = await query('INSERT INTO bfit_member.members (id, email, salt, verifier, state) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(email) DO NOTHING RETURNING id',
+      [id, input.email, salt, verifier, JSON.stringify(state)]);
+    if (!rows.length) return false;
+    await query(`INSERT INTO bfit_member.member_access (member_id, status, created_at, created_by, updated_at) VALUES ($1,'invited',$2,$3,$2)`, [id, now, admin.email]);
+    await writeSummary(query, id, state, false);
+    if (admin.role === 'coach') await query('INSERT INTO bfit_member.admin_assignments (admin_id, member_id) VALUES ($1,$2)', [admin.id, id]);
+    await writeLog(query, { memberId: id, actor: admin.email, source: 'ADMIN', event: 'member.create', outcome: 'ok', summary: 'Tạo tài khoản và gửi lời mời kích hoạt.' });
+    return true;
+  });
+  if (!created) return undefined;
+  return { id, ...await sendInvitation(input.email) };
+}
+
+export async function sendInvitation(email: string) {
+  const token = await issuePasswordReset(email, 7 * 24 * 60);
+  if (!token) return { delivered: false };
+  const config = resetMailConfig();
+  if (config) {
+    await sendResetMail(config, email, token, 'invite');
+    return { delivered: true };
+  }
+  // Without a mail provider the link is shown once to the admin to deliver privately.
+  const origin = process.env.BFIT_APP_ORIGIN;
+  return { delivered: false, link: origin ? resetLink(origin, token) : `#dat-lai-mat-khau?ma=${token}` };
+}
+
+export async function sendPasswordReset(email: string) {
+  const config = resetMailConfig();
+  if (!config) return false;
+  const token = await issuePasswordReset(email);
+  if (token) await sendResetMail(config, email, token);
+  return true;
+}
+
+export async function setAccess(admin: Admin, id: string, status: 'active' | 'locked') {
+  return accountTransaction(async query => {
+    const now = Date.now();
+    await query(`INSERT INTO bfit_member.member_access (member_id, status, created_at, updated_at) VALUES ($1,$2,$3,$3)
+      ON CONFLICT(member_id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at`, [id, status, now]);
+    if (status === 'locked') {
+      await query('DELETE FROM bfit_member.sessions WHERE member_id = $1', [id]);
+      await query('DELETE FROM bfit_member.password_resets WHERE member_id = $1', [id]);
+    }
+    await writeLog(query, { memberId: id, actor: admin.email, source: 'ADMIN', event: status === 'locked' ? 'member.lock' : 'member.unlock',
+      outcome: 'ok', summary: status === 'locked' ? 'Tạm khóa tài khoản và kết thúc các phiên đăng nhập.' : 'Kích hoạt lại tài khoản.' });
+    return true;
+  });
+}
+
+export async function markDeletion(admin: Admin, id: string, requested: boolean) {
+  const now = Date.now();
+  await accountTransaction(async query => {
+    await query(`INSERT INTO bfit_member.member_access (member_id, status, created_at, updated_at, deletion_requested_at) VALUES ($1,'active',$2,$2,$3)
+      ON CONFLICT(member_id) DO UPDATE SET deletion_requested_at = excluded.deletion_requested_at, updated_at = $2`, [id, now, requested ? now : null]);
+    await writeLog(query, { memberId: id, actor: admin.email, source: 'ADMIN', event: 'member.deletion', outcome: requested ? 'pending' : 'info',
+      summary: requested ? 'Ghi nhận yêu cầu xóa tài khoản và dữ liệu.' : 'Hủy yêu cầu xóa tài khoản.' });
+  });
+}
+
+// Permanently deletes an account after a recorded request. Photos, versions and
+// summaries cascade; the audit entry is kept without the member reference.
+export async function deleteMember(admin: Admin, record: MemberRecord) {
+  return accountTransaction(async query => {
+    const rows = await query('DELETE FROM bfit_member.members WHERE id = $1 RETURNING id', [record.id]);
+    if (!rows.length) return false;
+    const entry: LogEntry = { memberId: null, actor: admin.email, source: 'ADMIN', event: 'member.delete', outcome: 'ok',
+      summary: `Đã xóa tài khoản và dữ liệu theo yêu cầu ghi nhận lúc ${new Date(record.deletionRequestedAt ?? Date.now()).toISOString()}.` };
+    await writeLog(query, entry);
+    return true;
+  });
+}

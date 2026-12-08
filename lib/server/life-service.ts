@@ -11,16 +11,66 @@ import { confirmedMovementWindow, recoveryStatus } from '../wellness';
 import { lifeTaskSchema, type LifeAction } from './life-schema';
 import { actionFingerprint } from './accounts';
 import { deferWorkout, findWorkoutMove, undoWorkoutMove } from './weekly-adaptation';
+import { applyCheckIn, bodyWeek, recordWeight, type WeeklyReviewResult } from '../body';
+import { weeklyReview } from '../bana-review';
+import { baselineWeek, coachMode, snapshotDays, weekDays, weekFrozen } from '../coach';
+import { buildProgram } from '../onboarding';
+import { draftProgram } from '../program-governance';
+import type { LogEntry, VersionEntry } from './audit';
 
 export interface LifeClock { today: string; minute: number; at: number }
-type Result = { state: MemberState; plan?: TimeLifePlan; planKey?: string; workout?: WorkoutPreview } | { issue: string; status?: number; plan?: TimeLifePlan };
+type Result = { state: MemberState; plan?: TimeLifePlan; planKey?: string; workout?: WorkoutPreview; logs?: Omit<LogEntry, 'memberId'>[];
+  version?: VersionEntry; review?: WeeklyReviewResult } | { issue: string; status?: number; plan?: TimeLifePlan; logs?: Omit<LogEntry, 'memberId'>[] };
+
+// After a weekly check-in BANA reviews the week and updates the next week within the
+// permission of the member's operating mode. A failed rebuild keeps the current plan.
+function weeklyCheckIn(member: MemberState, clock: LifeClock): Result {
+  const week = bodyWeek(new Date(clock.at));
+  const assessment = weeklyReview(member, week, clock.today, clock.at);
+  const next = shiftDay(week, 7);
+  const mode = coachMode(member);
+  let state = member;
+  let action: WeeklyReviewResult['action'] = 'none';
+  let version: VersionEntry | undefined;
+  const logs: Omit<LogEntry, 'memberId'>[] = [];
+  if (assessment.focus !== 'keep' && member.profile) {
+    const existing = baselineWeek(member, next);
+    if (mode === 'MANUAL' || weekFrozen(member, next, clock.at)) {
+      const drafted = draftProgram(member, next, clock.today, clock.at, 'weekly-review');
+      if ('state' in drafted) {
+        state = drafted.state;
+        action = 'pending-admin';
+      } else logs.push({ actor: 'BANA', source: 'BANA', event: 'program.draft', outcome: drafted.error ? 'error' : 'rejected', summary: drafted.issue });
+    } else if (existing && weekDays(next).every(day => !member.days[day])) {
+      try {
+        const built = buildProgram({ ...member, body: { ...member.body, weeks: { ...member.body?.weeks, [week]: { ...member.body!.weeks![week], review: { ...assessment, action: 'rebuilt' } } } } },
+          member.profile, existing.start, undefined, clock.today);
+        const before = snapshotDays(member, Object.keys(built.days));
+        state = { ...member, weeks: { ...member.weeks, [existing.start]: { ...existing, days: built.days, overview: built.overview, createdAt: clock.at } } };
+        version = { actor: 'BANA', source: 'BANA', reason: `Điều chỉnh tuần ${next} sau check-in: ${assessment.findings[0]}`, before, after: snapshotDays(state, Object.keys(built.days)) };
+        action = 'rebuilt';
+      } catch {
+        logs.push({ actor: 'BANA', source: 'BANA', event: 'program.rebuild', outcome: 'error', summary: 'Không dựng lại được tuần tới. Chương trình hiện tại được giữ nguyên.' });
+        action = 'next-week';
+      }
+    } else action = 'next-week';
+  }
+  const review: WeeklyReviewResult = { ...assessment, action };
+  const body = state.body ?? {};
+  state = { ...state, body: { ...body, weeks: { ...body.weeks, [week]: { ...body.weeks?.[week], at: body.weeks?.[week]?.at ?? clock.at, review } } } };
+  logs.push({ actor: 'BANA', source: 'BANA', event: 'weekly.review', outcome: action === 'pending-admin' ? 'pending' : 'ok',
+    summary: `Tuần ${week} · ${{ keep: 'Giữ nhịp', lighter: 'Nhẹ hơn', rest: 'Ưu tiên phục hồi' }[review.focus]} · ${review.findings[0]}${
+      action === 'pending-admin' ? ' Chờ người phụ trách duyệt.' : action === 'rebuilt' ? ' Đã cập nhật tuần tới.' : ''}` });
+  return { state, logs, version, review };
+}
 
 function guardMovement(member: MemberState, days: string[], clock: LifeClock) {
   let overrides = member.days;
   const movementHolds = { ...member.life?.movementHolds };
   for (const day of days) {
     const current = planFor(member, day, clock.today);
-    const activities = current.activities.map(item => item.category === 'movement' && isPending(item) && !item.locked && !isProtected(item) &&
+    // Safety holds also apply to coach-locked sessions: a lock never overrides recovery needs.
+    const activities = current.activities.map(item => item.category === 'movement' && isPending(item) && (!item.locked || item.adminLock) && !isProtected(item) &&
       (day > clock.today || item.start >= clock.minute) ? { ...item, skipped: true } : item);
     const held = activities.filter((item, i) => item !== current.activities[i]).map(item => item.id);
     if (held.length) {
@@ -95,6 +145,10 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
   const { today, minute, at } = clock;
   let next = member;
   switch (action.type) {
+    case 'body.checkin': {
+      const result = weeklyCheckIn(applyCheckIn(member, action.values, at), clock);
+      return 'state' in result ? { ...result, state: addNotices(result.state, today, minute, at) } : result;
+    }
     case 'profile': {
       const fields = Object.entries(action.profile) as [keyof LifeProfile, LifeProfile[keyof LifeProfile]][];
       const source = Object.fromEntries(fields.map(([key, value]) => [
@@ -103,6 +157,8 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
           || { at, source: 'member' as const, confidence: 'confirmed' as const },
       ]));
       next = { ...member, life: { ...life, profile: action.profile, profileSource: source } };
+      // A changed weight is a new measurement: it joins the weekly history as well.
+      if (action.profile.weightKg !== undefined && action.profile.weightKg !== life.profile?.weightKg) next = recordWeight(next, action.profile.weightKg, at);
       if (action.profile.movementLimits?.trim() || member.profile?.limits.trim()) next = protectFutureMovement(next, clock);
       else if (life.profile?.exerciseMinutes !== action.profile.exerciseMinutes || life.profile?.movementPreference !== action.profile.movementPreference) {
         next = adaptMovement(next, clock);
@@ -185,13 +241,16 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
         return { issue: 'Không tìm thấy danh sách công việc cho ngày này.', status: 409 };
       }
       if (action.expectedPlan !== planKey) return { issue: 'Giờ trống đã thay đổi. Hãy xem lại bản đề xuất trước khi áp dụng.', status: 409, plan };
-      if (plan.status === 'infeasible') return { issue: 'Lịch thiếu thời gian hoặc dữ liệu. Xem các việc cần điều chỉnh trước khi lưu.', plan };
+      if (plan.status === 'infeasible') return { issue: 'Lịch thiếu thời gian hoặc dữ liệu. Xem các việc cần điều chỉnh trước khi lưu.', plan,
+        logs: [{ actor: 'BANA', source: 'BANA', event: 'timelife.optimize', outcome: 'rejected', summary: `Ngày ${action.day}: không đủ thời gian để xếp các việc mà vẫn giữ giờ ăn, nghỉ và ngủ.` }] };
       if (!plan.changes.length) return { state: member, plan };
       const updated = validateSchedule(scheduledMember, draft, today);
-      if (!updated || updated.activities.length > 288) return { issue: 'Lịch hiện tại đã thay đổi. Hãy tạo lại bản xem trước.', status: 409 };
+      if (!updated || updated.activities.length > 288) return { issue: 'Lịch hiện tại đã thay đổi hoặc chạm hoạt động đã khóa. Hãy tạo lại bản xem trước.', status: 409,
+        logs: [{ actor: 'BANA', source: 'BANA', event: 'timelife.optimize', outcome: 'rejected', summary: `Ngày ${action.day}: thay đổi bị từ chối vì lịch đã đổi hoặc có hoạt động bị khóa.` }] };
       next = recordSchedule(scheduledMember, draft, updated, at);
       if (action.draftId) next = { ...next, life: { ...next.life, taskSchedules: { ...life.taskSchedules, [action.draftId]: draft.id } } };
-      return { state: addNotices(next, today, minute, at, action.day === today), plan };
+      return { state: addNotices(next, today, minute, at, action.day === today), plan,
+        logs: [{ actor: 'BANA', source: 'BANA', event: 'timelife.optimize', outcome: 'ok', summary: `Ngày ${action.day}: xếp ${plan.changes.length} thay đổi theo giờ trống, giữ giờ ăn, nghỉ và các hoạt động đã khóa.` }] };
     }
     case 'meal.save': {
       if (action.day > today) return { issue: 'Chọn hôm nay hoặc một ngày đã qua để ghi bữa đã ăn.' };

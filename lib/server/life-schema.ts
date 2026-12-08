@@ -42,7 +42,14 @@ export const lifeTaskSchema = z.strictObject({
 }).refine(task => (!task.repeat?.until || task.repeat.until >= task.day) && (!task.minimum || Boolean(task.duration && task.minimum <= task.duration)) &&
   (task.start === undefined || task.start >= task.travel && task.start + (task.duration ?? 0) <= (task.deadline ?? 1440)));
 
+export const bodyCheckInSchema = z.strictObject({
+  weightKg: z.number().min(25).max(350).multipleOf(0.1).optional(),
+  energy: rating.optional(), sleepQuality: rating.optional(), programFit: rating.optional(),
+  difficulty: text.optional(), note: text.optional(),
+}).refine(value => Object.values(value).some(entry => entry !== undefined && entry !== ''));
+
 export const lifeActionSchema = z.discriminatedUnion('type', [
+  z.strictObject({ type: z.literal('body.checkin'), values: bodyCheckInSchema }),
   z.strictObject({ type: z.literal('profile'), profile: lifeProfileSchema }),
   z.strictObject({ type: z.literal('consent'), enabled: z.boolean() }),
   z.strictObject({ type: z.literal('communication'), style: z.enum(['concise', 'supportive']) }),

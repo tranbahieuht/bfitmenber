@@ -10,6 +10,10 @@ function sameSchedule(before: Activity, after: Activity) {
     before.window?.[0] === after.window?.[0] && before.window?.[1] === after.window?.[1];
 }
 
+function stable(value?: object) {
+  return value ? JSON.stringify(Object.entries(value).filter(([, entry]) => entry !== undefined).sort(([a], [b]) => a.localeCompare(b))) : '';
+}
+
 export function manualEditsAllowed(current: MemberState, incoming: MemberState, today: string) {
   if (Object.keys(current.days).some(day => !incoming.days[day])) return false;
   for (const [day, plan] of Object.entries(incoming.days)) {
@@ -27,13 +31,16 @@ export function manualEditsAllowed(current: MemberState, incoming: MemberState, 
         (current.profile?.limits.trim() || current.life?.profile?.movementLimits?.trim() || recoveryStatus(current, day) === 'rest' ||
           current.life?.deferred?.some(move => !move.undone && move.sourceDay === day && move.before.id === item.id))) return false;
       if (item.locked && (!next || !sameSchedule(item, next) || next.skipped !== item.skipped)) return false;
+      // Coach locks and coaching details can only be changed by an authorised admin.
+      if ((item.adminLock || item.detail) && (!next || stable(next.adminLock) !== stable(item.adminLock) ||
+        stable(next.detail) !== stable(item.detail) || next.locked !== item.locked)) return false;
     }
     const protection = [...protectedSlots(current.protectedTime), ...protectedSlots(incoming.protectedTime),
       ...nextDayRestCarry({ ...current, days: incoming.days }, day)];
     const following = planFor({ ...current, days: incoming.days }, shiftDay(day, 1), today).activities;
     for (const item of plan.activities) {
       const before = originalById.get(item.id);
-      if (!before && (item.category || item.protection || item.content || item.origin !== 'member')) return false;
+      if (!before && (item.category || item.protection || item.content || item.origin !== 'member' || item.adminLock || item.detail)) return false;
       if (before && (before.category !== item.category || before.protection !== item.protection ||
         (Boolean(before.category) && (before.window?.[0] !== item.window?.[0] || before.window?.[1] !== item.window?.[1])))) return false;
       if (before && sameSchedule(before, item) && !(before.skipped && !item.skipped)) continue;

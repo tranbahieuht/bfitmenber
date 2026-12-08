@@ -49,6 +49,36 @@ export interface Activity {
   origin?: 'member';
   content?: ContentId;
   protection?: 'fixed' | 'sleep';
+  detail?: ActivityDetail;
+  adminLock?: AdminLockStamp;
+}
+
+export const intensities = ['light', 'moderate', 'hard'] as const;
+export type Intensity = typeof intensities[number];
+export const intensityLabels: Record<Intensity, string> = { light: 'Nhẹ', moderate: 'Vừa', hard: 'Cao' };
+
+// Coaching detail written by an authorised BFit coach. Members can read it but not edit it.
+export interface ActivityDetail {
+  exercise?: string;
+  sets?: number;
+  reps?: string;
+  intensity?: Intensity;
+  restSeconds?: number;
+  note?: string;
+}
+
+// A lock applied by an admin. `prior` keeps the member's own lock state for release.
+export interface AdminLockStamp {
+  id: string;
+  until?: number;
+  prior?: boolean;
+}
+
+export function detailSummary(detail?: ActivityDetail) {
+  if (!detail) return '';
+  return [detail.exercise, detail.sets && `${detail.sets} hiệp${detail.reps ? ` × ${detail.reps}` : ''}`,
+    detail.intensity && `Cường độ ${intensityLabels[detail.intensity].toLowerCase()}`,
+    detail.restSeconds && `Nghỉ ${detail.restSeconds} giây`].filter(Boolean).join(' · ');
 }
 
 export function activityKind(activity: Activity): ActivityKind {

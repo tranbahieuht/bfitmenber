@@ -13,6 +13,8 @@ import { addNotices } from '../../../lib/life-notices';
 import { runLifeAction } from '../../../lib/server/life-service';
 import { banaStreamType, type BanaStage } from '../../../lib/bana-stream';
 import type { MemberAccount } from '../../../lib/member-data';
+import { proposalBlocked } from '../../../lib/coach';
+import type { LogEntry } from '../../../lib/server/audit';
 
 export const runtime = 'nodejs';
 const schema = z.object({ accountId: z.uuid(), entryId: z.uuid(), thread: chatThreadSchema,
@@ -78,20 +80,36 @@ async function completeReply(account: MemberAccount, token: string | undefined, 
     const todayMinute = localMinute(zone, now);
     const last = history.at(-1);
     const previousMessage = last?.role === 'bana' && last.text.endsWith('?') ? history.findLast(entry => entry.role === 'member')?.text : undefined;
-    const { proposal: draft, text, record, tasks, requireApproval } = await replyToMember(
+    const { proposal: suggested, text, record, tasks, requireApproval, fallback } = await replyToMember(
       { member: account.state, day, today, minute: todayMinute, message, previousMessage }, history, signal);
     stage?.('checking');
     let state = account.state;
+    const logs: Omit<LogEntry, 'memberId'>[] = [];
+    // A suggestion that touches a coach-locked activity or day is never offered.
+    const blocked = suggested && proposalBlocked(state, suggested.day, suggested.changes, +now);
+    const draft = blocked ? undefined : suggested;
+    if (blocked && suggested) logs.push({ actor: 'BANA', source: 'BANA', event: 'chat.proposal', outcome: 'rejected',
+      summary: `Ngày ${suggested.day}: đề xuất ${suggested.changes.length} thay đổi bị từ chối vì người phụ trách đã khóa (${blocked.scope}).` });
+    if (fallback) logs.push({ actor: 'BANA', source: 'BANA', event: 'chat.fallback', outcome: 'error', summary: 'Dịch vụ phân tích ngoài không phản hồi. BANA dùng quy tắc nội bộ.' });
     const outcome = record && runLifeAction(state, record, { today, minute: todayMinute, at: +now }, entryId);
     if (outcome && 'state' in outcome) state = outcome.state;
     const answer: ChatEntry = { id: crypto.randomUUID(), role: 'bana', replyTo: entryId, proposal: draft,
       taskDraft: tasks?.length ? { id: crypto.randomUUID(), at: +now, tasks } : undefined,
-      text: outcome && 'issue' in outcome ? outcome.issue : text };
+      text: blocked ? 'Phần lịch này đang được người phụ trách khóa, nên BANA giữ nguyên. Bạn có thể nhắn người phụ trách nếu cần thay đổi.'
+        : outcome && 'issue' in outcome ? outcome.issue : text };
     const entry: ChatEntry = { id: entryId, role: 'member', text: message };
     state = { ...state, chats: { ...state.chats, [thread]: [...history, entry, answer] } };
     if (draft) {
-      if (!requireApproval && allowsAutomaticChange(state, draft)) state = decideSchedule(state, draft, true, today, +now).state;
-      else state = { ...state, issued: { ...state.issued, [draft.id]: draft } };
+      if (!requireApproval && allowsAutomaticChange(state, draft)) {
+        const result = decideSchedule(state, draft, true, today, +now);
+        state = result.state;
+        logs.push({ actor: 'BANA', source: 'BANA', event: 'chat.proposal', outcome: result.decision === 'applied' ? 'ok' : 'rejected',
+          summary: `Ngày ${draft.day}: ${result.decision === 'applied' ? 'tự áp dụng' : 'không áp dụng được'} ${draft.changes.length} thay đổi theo quyền điều chỉnh của thành viên.` });
+      } else {
+        state = { ...state, issued: { ...state.issued, [draft.id]: draft } };
+        logs.push({ actor: 'BANA', source: 'BANA', event: 'chat.proposal', outcome: 'pending',
+          summary: `Ngày ${draft.day}: đề xuất ${draft.changes.length} thay đổi, chờ thành viên xác nhận.` });
+      }
     }
     state = addNotices(state, today, todayMinute, +now, Boolean(draft && state.decisions[draft.id] === 'applied'));
     signal.throwIfAborted();
@@ -99,7 +117,7 @@ async function completeReply(account: MemberAccount, token: string | undefined, 
       return NextResponse.json({ error: 'Phiên đã kết thúc.' }, { status: 401, headers });
     }
     stage?.('saving');
-    if (!await saveState(account, account.revision, state, { requestId: entryId, action: 'bana.chat', fingerprint: actionFingerprint({ day, thread, message }) })) {
+    if (!await saveState(account, account.revision, state, { requestId: entryId, action: 'bana.chat', fingerprint: actionFingerprint({ day, thread, message }) }, { logs })) {
       const latest = await findAccount(token);
       const previous = latest?.state.chats[thread]?.find(item => item.role === 'bana' && item.replyTo === entryId);
       if (previous) return NextResponse.json({ account: latest, reply: previous }, { headers });
