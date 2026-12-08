@@ -1,6 +1,8 @@
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import sharp from 'sharp';
 import { bodyWeek, type PhotoAngle } from '../body';
-import { accountRows } from './account-storage';
+import { accountRows, accountTransaction } from './account-storage';
+import { writeLog } from './audit';
 
 export const maxPhotoBytes = 2_000_000;
 export const photoLinkSeconds = 300;
@@ -40,38 +42,18 @@ export async function validPhotoSignature(id: string, expires: number, signature
   return expected.length === actual.length && timingSafeEqual(expected, actual);
 }
 
-// Accepts baseline or progressive JPEG only and removes EXIF, XMP, ICC and comments,
-// which can include GPS position or device details.
-export function sanitizeJpeg(input: Uint8Array): { bytes: Buffer; width: number; height: number } | undefined {
-  const data = Buffer.from(input);
-  if (data.length < 128 || data.length > maxPhotoBytes || data[0] !== 0xff || data[1] !== 0xd8) return undefined;
-  const parts: Buffer[] = [data.subarray(0, 2)];
-  let offset = 2;
-  let width = 0;
-  let height = 0;
-  while (offset + 4 <= data.length) {
-    if (data[offset] !== 0xff) return undefined;
-    const marker = data[offset + 1];
-    if (marker === 0xff) { offset++; continue; }
-    const length = data.readUInt16BE(offset + 2);
-    if (length < 2 || offset + 2 + length > data.length) return undefined;
-    const segment = data.subarray(offset, offset + 2 + length);
-    if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-      height = data.readUInt16BE(offset + 5);
-      width = data.readUInt16BE(offset + 7);
-    }
-    if (marker === 0xda) {
-      parts.push(data.subarray(offset));
-      break;
-    }
-    const metadata = (marker >= 0xe1 && marker <= 0xef) || marker === 0xfe;
-    if (!metadata) parts.push(segment);
-    offset += 2 + length;
-  }
-  const bytes = Buffer.concat(parts);
-  const end = bytes.lastIndexOf(Buffer.from([0xff, 0xd9]));
-  if (!width || !height || width > 4096 || height > 4096 || width < 64 || height < 64 || end < bytes.length - 64) return undefined;
-  return { bytes, width, height };
+// Decode a bounded image and write new JPEG bytes so no metadata or trailing input survives.
+export async function sanitizeJpeg(input: Uint8Array) {
+  if (input.length < 128 || input.length > maxPhotoBytes || input[0] !== 0xff || input[1] !== 0xd8) return undefined;
+  try {
+    const image = sharp(input, { failOn: 'warning', limitInputPixels: 4096 ** 2, sequentialRead: true });
+    const { format, width, height } = await image.metadata();
+    if (format !== 'jpeg' || width < 64 || height < 64 || width > 4096 || height > 4096) return undefined;
+    const { data, info } = await image.autoOrient().resize({
+      width: 1600, height: 1600, fit: 'inside', withoutEnlargement: true,
+    }).jpeg({ quality: 82 }).toBuffer({ resolveWithObject: true });
+    return data.length <= maxPhotoBytes ? { bytes: data, width: info.width, height: info.height } : undefined;
+  } catch { return undefined; }
 }
 
 export interface PhotoRow { id: string; week: string; angle: PhotoAngle; at: number; size: number }
@@ -80,9 +62,13 @@ export async function storePhoto(memberId: string, angle: PhotoAngle, bytes: Buf
   const week = bodyWeek(new Date(at));
   const id = randomUUID();
   // Replacing a photo only changes this week's photo at this angle; earlier weeks stay intact.
-  await accountRows(`INSERT INTO bfit_member.body_photos (id, member_id, week, angle, at, size, bytes) VALUES ($1,$2,$3,$4,$5,$6,$7)
-    ON CONFLICT(member_id, week, angle) DO UPDATE SET id = excluded.id, at = excluded.at, size = excluded.size, bytes = excluded.bytes`,
-  [id, memberId, week, angle, at, bytes.length, bytes]);
+  await accountTransaction(async query => {
+    await query(`INSERT INTO bfit_member.body_photos (id, member_id, week, angle, at, size, bytes) VALUES ($1,$2,$3,$4,$5,$6,$7)
+      ON CONFLICT(member_id, week, angle) DO UPDATE SET id = excluded.id, at = excluded.at, size = excluded.size, bytes = excluded.bytes`,
+    [id, memberId, week, angle, at, bytes.length, bytes]);
+    await writeLog(query, { memberId, actor: 'member', source: 'MEMBER', event: 'body.photo', outcome: 'ok',
+      summary: `Cập nhật ảnh ${angle === 'front' ? 'mặt trước' : 'mặt sau'} tuần ${week}.` });
+  });
   return { id, week, angle, at, size: bytes.length };
 }
 
@@ -97,13 +83,21 @@ export async function photoTimeline(memberId: string) {
   return Promise.all(photos.map(async photo => ({ ...photo, url: await signedPhotoUrl(photo.id) })));
 }
 
-export async function readPhoto(id: string) {
-  const [row] = await accountRows<{ member_id: string; bytes: Uint8Array }>(
-    'SELECT member_id, bytes FROM bfit_member.body_photos WHERE id = $1', [id]);
-  return row ? { memberId: row.member_id, bytes: Buffer.from(row.bytes) } : undefined;
+export async function photoOwner(id: string) {
+  const [row] = await accountRows<{ member_id: string }>('SELECT member_id FROM bfit_member.body_photos WHERE id = $1', [id]);
+  return row?.member_id;
+}
+
+export async function readPhoto(id: string, memberId: string) {
+  const [row] = await accountRows<{ bytes: Uint8Array }>('SELECT bytes FROM bfit_member.body_photos WHERE id = $1 AND member_id = $2', [id, memberId]);
+  return row?.bytes;
 }
 
 export async function deletePhoto(memberId: string, id: string) {
-  const rows = await accountRows('DELETE FROM bfit_member.body_photos WHERE id = $1 AND member_id = $2 RETURNING id', [id, memberId]);
-  return rows.length > 0;
+  return accountTransaction(async query => {
+    const removed = await query('DELETE FROM bfit_member.body_photos WHERE id = $1 AND member_id = $2 RETURNING id', [id, memberId]);
+    if (!removed.length) return false;
+    await writeLog(query, { memberId, actor: 'member', source: 'MEMBER', event: 'body.photo.delete', outcome: 'ok', summary: 'Thành viên đã xóa một ảnh body.' });
+    return true;
+  });
 }

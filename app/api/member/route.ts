@@ -3,12 +3,12 @@ import { z } from 'zod';
 import { actionFingerprint, authorizedOrigin, cookieName, findAccount, receiptFor, saveState } from '../../../lib/server/accounts';
 import { bodyProfileSchema, dateSchema, memberSchema, profileSchema, reviewSchema } from '../../../lib/server/member-schema';
 import { ageOn } from '../../../lib/body';
-import { coachMode, weekFrozen } from '../../../lib/coach';
+import { coachMode, hasLocksInWeek } from '../../../lib/coach';
 import { draftProgram } from '../../../lib/program-governance';
 import { mondayOf } from '../../../lib/plan';
 import type { LogEntry } from '../../../lib/server/audit';
 import { readJson, withAccountStorage } from '../../../lib/server/http';
-import { attachProgram, hasUpcomingProgram, nextProgramStart, profileIssue } from '../../../lib/onboarding';
+import { attachProgram, buildProgram, hasUpcomingProgram, nextProgramStart, profileIssue } from '../../../lib/onboarding';
 import { decideSchedule, reverseSchedule } from '../../../lib/member-actions';
 import { localDay, localMinute } from '../../../lib/plan';
 import { manualEditsAllowed } from '../../../lib/server/member-program';
@@ -54,7 +54,7 @@ const PUTHandler = async (request: NextRequest) => {
   const zone = lifeTimeZone(account.state.life);
   const now = new Date();
   const today = localDay(zone, now);
-  if (!manualEditsAllowed(account.state, incoming, today)) {
+  if (!manualEditsAllowed(account.state, incoming, today, +now)) {
     return NextResponse.json({ error: 'Thay đổi chạm vào lịch cố định, giờ nghỉ hoặc nội dung chương trình được bảo vệ.', account }, { status: 422, headers });
   }
   // Server-owned sections are never replaced by a whole-state client write.
@@ -96,7 +96,10 @@ const PATCHHandler = async (request: NextRequest) => {
   if (action.action === 'profile' || action.action === 'program') {
     const profile = action.profile ?? state.profile;
     if (!profile) return NextResponse.json({ error: 'Bạn cần hoàn thành hồ sơ trước.' }, { status: 422, headers });
-    const issue = profileIssue(profile, action.lifeProfile?.age ?? state.life?.profile?.age);
+    const birth = action.action === 'profile' && action.body ? action.body.birthDate : state.body?.profile?.birthDate;
+    const age = birth ? ageOn(birth, today) : action.lifeProfile?.age ?? state.life?.profile?.age;
+    if (age !== undefined && (age < 13 || age > 120)) return NextResponse.json({ error: 'Kiểm tra ngày sinh. BFit Member dành cho người từ 13 tuổi.' }, { status: 422, headers });
+    const issue = profileIssue(profile, age);
     if (issue) return NextResponse.json({ error: issue }, { status: 422, headers });
     state = { ...state, profile };
     const clock = { today, minute: currentMinute, at: +now };
@@ -123,9 +126,9 @@ const PATCHHandler = async (request: NextRequest) => {
     if (action.action === 'program') {
       if (action.expectedRevision !== account.revision || action.start !== nextProgramStart(state, today) ||
         state.weeks?.[action.start] || hasUpcomingProgram(state, today)) return conflict();
-      if (coachMode(state) === 'MANUAL' || weekFrozen(state, mondayOf(action.start), +now)) {
+      if (coachMode(state) === 'MANUAL' || hasLocksInWeek(state, action.start, +now)) {
         // The coach manages this programme: BANA prepares a draft for review instead.
-        const drafted = draftProgram(state, action.start, today, +now, 'member');
+        const drafted = draftProgram(state, action.start, today, +now, 'member', buildProgram, action.review);
         if ('issue' in drafted) return NextResponse.json({ error: drafted.issue }, { status: 422, headers });
         state = drafted.state;
         pendingReview = true;
@@ -156,7 +159,7 @@ const PATCHHandler = async (request: NextRequest) => {
     state = { ...result.state, issued };
     decision = result.decision;
   } else {
-    const result = reverseSchedule(state, action.day, today);
+    const result = reverseSchedule(state, action.day, today, +now);
     if (result.error) return NextResponse.json({ error: result.error }, { status: 409, headers });
     state = result.state;
     changedIds = result.draft?.changes.flatMap(change => change.before ? [change.before.id] : []);

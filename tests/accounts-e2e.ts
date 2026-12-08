@@ -78,7 +78,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Initial accounts,
   }
   async function sql(query: string, values: unknown[] = []) {
     if (db) return (await db.query(query, values)).rows as Record<string, unknown>[];
-    const local = new DatabaseSync(join(dir, 'members.sqlite'), { readOnly: true });
+    const local = new DatabaseSync(join(dir, 'members.sqlite'));
     try { return local.prepare(query.replaceAll('bfit_member.', '').replace(/\$\d+/g, '?')).all(...values as never[]) as Record<string, unknown>[]; }
     finally { local.close(); }
   }
@@ -114,11 +114,17 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Initial accounts,
     // The seed refuses to create the admin without a password from the environment.
     const tsx = join(process.cwd(), 'node_modules', 'tsx', 'dist', 'cli.mjs');
     const seed = (args: string[] = [], extra: Record<string, string> = {}) => run([tsx, 'scripts/seed-accounts.mts', ...args], extra);
+    const productionSeed = await seed(['--test-accounts'], { VERCEL_ENV: 'production', ADMIN_INITIAL_PASSWORD: adminPassword });
+    assert.equal(productionSeed.code, 1);
+    assert.match(productionSeed.output, /blocked on Production/);
     const missing = await seed(['--test-accounts']);
     assert.equal(missing.code, 1, missing.output);
     assert.match(missing.output, /ADMIN_INITIAL_PASSWORD/);
     assert.equal((await seed([], { ADMIN_INITIAL_PASSWORD: 'short' })).code, 1);
 
+    const unmarked = randomUUID();
+    await sql('INSERT INTO bfit_member.members (id, email, username, salt, verifier, state) VALUES ($1,$2,$3,$4,$5,$6)',
+      [unmarked, 'unmarked@example.test', 'test1', 'test-salt', 'test-verifier', '{}']);
     const first = await seed(['--test-accounts'], { ADMIN_INITIAL_PASSWORD: adminPassword });
     assert.equal(first.code, 0, first.output);
     const seeded = first.json();
@@ -130,7 +136,12 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Initial accounts,
       const ledger = await db.query<{ name: string }>('SELECT name FROM bfit_member.schema_migrations ORDER BY name');
       assert.deepEqual(ledger.rows.map(row => row.name), ['001_member_postgres.sql', '002_password_resets.sql', '003_body_admin.sql', '004_accounts.sql', '005_migration_ledger.sql']);
     }
-    assert.deepEqual(Object.values(seeded.testAccounts), Array(5).fill('created'));
+    assert.deepEqual(Object.values(seeded.testAccounts), ['reserved by an existing member; skipped', ...Array(4).fill('created')]);
+    assert.deepEqual(await sql('SELECT member_id FROM bfit_member.member_access WHERE member_id = $1', [unmarked]), []);
+    await sql('DELETE FROM bfit_member.members WHERE id = $1', [unmarked]);
+    const finish = await seed(['--test-accounts']);
+    assert.equal(finish.code, 0, finish.output);
+    assert.equal(finish.json().testAccounts.test1, 'created');
     assert(!first.output.includes(adminPassword), 'the admin password is never printed');
 
     // Idempotent: a second run creates nothing and changes nothing.
@@ -287,6 +298,18 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Initial accounts,
       assert.equal((await memberLogin(members[4].request, 'test5')).status(), 401);
       assert.equal((await memberLogin(sixth.request, 'member6', 'Member6-new-password')).status(), 200);
       assert.equal((await adminContext.request.get(site + '/api/admin/members')).status(), 200);
+    }
+    if (postgres) {
+      await stop();
+      const closedPort = await port();
+      await start({ BFIT_POSTGRES_URL: `postgres://fixture:fixture@127.0.0.1:${closedPort}/postgres` });
+      const unavailable = await memberLogin(sixth.request, 'member6', 'Member6-new-password');
+      assert.equal(unavailable.status(), 503, 'database unavailability is handled without an in-memory fallback');
+      assert.match(await unavailable.text(), /Dịch vụ lưu dữ liệu/);
+      await stop();
+      await start();
+      assert.equal((await memberLogin(sixth.request, 'member6', 'Member6-new-password')).status(), 200);
+      assert.equal((await account(sixth.request)).state.name, memberSix.state.name);
     }
   } catch (error) {
     if (startup) console.error(startup.slice(-3000));

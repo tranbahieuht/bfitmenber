@@ -101,7 +101,8 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
     const num = (key: string) => { const text = String(form.get(key) ?? '').trim().replace(',', '.'); return text ? Number(text) : undefined; };
     await run({ action: 'profile', expectedRevision: member.revision, name: String(form.get('name') ?? '').trim(), goal: String(form.get('goal') ?? ''),
       occupation: String(form.get('occupation') ?? ''), movementLimits: String(form.get('limits') ?? ''), instructions: String(form.get('instructions') ?? ''),
-      heightCm: num('heightCm'), weightKg: num('weightKg') }, 'Đã lưu hồ sơ. Thành viên và BANA dùng thông tin mới từ lần đọc tiếp theo.');
+      heightCm: num('heightCm'), weightKg: num('weightKg'), guidance: String(form.get('guidance') ?? 'normal') },
+    'Đã lưu hồ sơ. Thành viên và BANA dùng thông tin mới từ lần đọc tiếp theo.');
   }
 
   async function addLock(event: FormEvent<HTMLFormElement>) {
@@ -201,7 +202,10 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
         </div>
         <label>Mục tiêu{state.profile ? '' : ' (thành viên chưa thiết lập chương trình)'}<input name="goal" defaultValue={state.profile?.goal ?? ''} maxLength={220} disabled={!state.profile} /></label>
         <label>Giới hạn vận động / chấn thương do thành viên cung cấp<input name="limits" defaultValue={life?.movementLimits ?? ''} maxLength={220} /></label>
-        <label>Chỉ dẫn cho BANA và thành viên<textarea name="instructions" rows={3} defaultValue={state.coach?.instructions ?? ''} maxLength={600} /></label>
+        <label>Nhịp vận động BANA được xếp<select name="guidance" defaultValue={state.coach?.guidance ?? 'normal'}>
+          <option value="normal">Theo hồ sơ và mức phục hồi</option><option value="lighter">Giảm cường độ</option><option value="rest">Tạm ngưng xếp vận động</option>
+        </select></label>
+        <label>Ghi chú của người phụ trách<textarea name="instructions" rows={3} defaultValue={state.coach?.instructions ?? ''} maxLength={600} /></label>
         <p className={styles.muted}>Cân nặng mới được ghi vào lịch sử tuần hiện tại. Mục tiêu cân nặng do thành viên đặt và BANA không tự thay đổi.</p>
         <div className={styles.actions}><GlassButton type="submit" className="button-bright" disabled={busy}>Lưu hồ sơ</GlassButton></div>
       </form>

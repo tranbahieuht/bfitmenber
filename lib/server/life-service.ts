@@ -2,7 +2,7 @@ import { applyProposal, placeFlexible, proposal } from '../bana';
 import { planMemberDay } from '../day-planner';
 import { addNotices } from '../life-notices';
 import { type LifeProfile, type LifeState, type LifeTask, type WorkoutPreview } from '../life-data';
-import { recordSchedule, validateSchedule } from '../member-actions';
+import { recordSchedule, scheduleLock, validateSchedule } from '../member-actions';
 import { planFor, type MemberState } from '../member-data';
 import { blankProfile, stageProgramForDay } from '../onboarding';
 import { isPending, isProtected, shiftDay, type Activity } from '../plan';
@@ -14,8 +14,8 @@ import { deferWorkout, findWorkoutMove, undoWorkoutMove } from './weekly-adaptat
 import { applyCheckIn, bodyWeek, recordWeight, type WeeklyReviewResult } from '../body';
 import { weeklyReview } from '../bana-review';
 import { baselineWeek, coachMode, snapshotDays, weekDays, weekFrozen } from '../coach';
-import { buildProgram } from '../onboarding';
-import { draftProgram } from '../program-governance';
+import { buildProgram, type WeeklyReview } from '../onboarding';
+import { draftProgram, validateBanaProgramDays } from '../program-governance';
 import type { LogEntry, VersionEntry } from './audit';
 
 export interface LifeClock { today: string; minute: number; at: number }
@@ -35,20 +35,27 @@ function weeklyCheckIn(member: MemberState, clock: LifeClock): Result {
   const logs: Omit<LogEntry, 'memberId'>[] = [];
   if (assessment.focus !== 'keep' && member.profile) {
     const existing = baselineWeek(member, next);
+    const review: WeeklyReview = { focus: assessment.focus, worked: '', challenge: '', upcoming: '' };
     if (mode === 'MANUAL' || weekFrozen(member, next, clock.at)) {
-      const drafted = draftProgram(member, next, clock.today, clock.at, 'weekly-review');
+      const drafted = draftProgram(member, next, clock.today, clock.at, 'weekly-review', buildProgram, review);
       if ('state' in drafted) {
         state = drafted.state;
         action = 'pending-admin';
       } else logs.push({ actor: 'BANA', source: 'BANA', event: 'program.draft', outcome: drafted.error ? 'error' : 'rejected', summary: drafted.issue });
     } else if (existing && weekDays(next).every(day => !member.days[day])) {
       try {
-        const built = buildProgram({ ...member, body: { ...member.body, weeks: { ...member.body?.weeks, [week]: { ...member.body!.weeks![week], review: { ...assessment, action: 'rebuilt' } } } } },
-          member.profile, existing.start, undefined, clock.today);
-        const before = snapshotDays(member, Object.keys(built.days));
-        state = { ...member, weeks: { ...member.weeks, [existing.start]: { ...existing, days: built.days, overview: built.overview, createdAt: clock.at } } };
-        version = { actor: 'BANA', source: 'BANA', reason: `Điều chỉnh tuần ${next} sau check-in: ${assessment.findings[0]}`, before, after: snapshotDays(state, Object.keys(built.days)) };
-        action = 'rebuilt';
+        const built = buildProgram(member, member.profile, existing.start, review, clock.today);
+        const validation = validateBanaProgramDays(member, built.days, clock.today, clock.at);
+        if ('issue' in validation) {
+          action = 'next-week';
+          logs.push({ actor: 'BANA', source: 'BANA', event: 'program.rebuild', outcome: 'rejected', summary: validation.issue });
+        } else {
+          const days = Object.keys(built.days);
+          const before = snapshotDays(member, days);
+          state = { ...member, weeks: { ...member.weeks, [existing.start]: { ...existing, days: built.days, overview: built.overview, createdAt: clock.at } } };
+          version = { actor: 'BANA', source: 'BANA', reason: `Điều chỉnh tuần ${next} sau check-in: ${assessment.findings[0]}`, before, after: snapshotDays(state, days) };
+          action = 'rebuilt';
+        }
       } catch {
         logs.push({ actor: 'BANA', source: 'BANA', event: 'program.rebuild', outcome: 'error', summary: 'Không dựng lại được tuần tới. Chương trình hiện tại được giữ nguyên.' });
         action = 'next-week';
@@ -244,7 +251,7 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
       if (plan.status === 'infeasible') return { issue: 'Lịch thiếu thời gian hoặc dữ liệu. Xem các việc cần điều chỉnh trước khi lưu.', plan,
         logs: [{ actor: 'BANA', source: 'BANA', event: 'timelife.optimize', outcome: 'rejected', summary: `Ngày ${action.day}: không đủ thời gian để xếp các việc mà vẫn giữ giờ ăn, nghỉ và ngủ.` }] };
       if (!plan.changes.length) return { state: member, plan };
-      const updated = validateSchedule(scheduledMember, draft, today);
+      const updated = scheduleLock(scheduledMember, draft, at) ? undefined : validateSchedule(scheduledMember, draft, today);
       if (!updated || updated.activities.length > 288) return { issue: 'Lịch hiện tại đã thay đổi hoặc chạm hoạt động đã khóa. Hãy tạo lại bản xem trước.', status: 409,
         logs: [{ actor: 'BANA', source: 'BANA', event: 'timelife.optimize', outcome: 'rejected', summary: `Ngày ${action.day}: thay đổi bị từ chối vì lịch đã đổi hoặc có hoạt động bị khóa.` }] };
       next = recordSchedule(scheduledMember, draft, updated, at);

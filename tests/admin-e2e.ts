@@ -113,8 +113,9 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
       await socket.start();
       const migrated = await run(['scripts/migrate-postgres.mjs'], { BFIT_POSTGRES_URL: postgresUrl });
       assert.equal(migrated.code, 0, migrated.output);
-      // Migrations are idempotent: a second deploy re-runs them safely.
-      assert.equal((await run(['scripts/migrate-postgres.mjs'], { BFIT_POSTGRES_URL: postgresUrl })).code, 0);
+      const repeated = await run(['scripts/migrate-postgres.mjs'], { BFIT_POSTGRES_URL: postgresUrl });
+      assert.equal(repeated.code, 0, repeated.output);
+      assert.match(repeated.output, /0 applied, 5 tracked/);
     }
 
     // §12 First admin: created from the command line, never from source code. Credentials are printed once.
@@ -326,6 +327,18 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     const rejected = await memberB.request.post(site + '/api/body', { headers, multipart: { angle: 'front', photo: { name: 'x.jpg', mimeType: 'image/jpeg', buffer: Buffer.from('not an image') } } });
     assert.equal(rejected.status(), 400, 'file type is verified from content, not the name');
 
+    await pageB.reload();
+    await pageB.getByRole('button', { name: 'So sánh hai tuần' }).click();
+    const comparison = pageB.getByRole('region', { name: 'So sánh', exact: true });
+    assert.equal(await comparison.getByLabel('Tuần trước').inputValue(), previous);
+    assert.equal(await comparison.getByLabel('Tuần sau').inputValue(), week);
+    await comparison.getByRole('img', { name: /Mặt trước tuần/ }).last().waitFor();
+    assert.equal(await comparison.getByRole('img', { name: /Mặt trước tuần/ }).count(), 2);
+    await comparison.getByRole('button', { name: 'Mặt sau' }).click();
+    assert.equal(await comparison.getByText(/chưa có ảnh mặt sau/).count(), 2);
+    await noHorizontalOverflow(pageB);
+    await pageB.getByRole('button', { name: 'Đóng so sánh' }).click();
+
     // §9 Photo access: owner only; admin only with consent; other members never.
     const current = photos.find(photo => photo.week === week)!;
     assert.equal((await memberB.request.get(site + current.url)).status(), 200);
@@ -371,7 +384,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
       days: { [today]: { ...todayPlan, activities: todayPlan.activities.map(item => item.id === target.id ? edited : item) } } });
     assert.equal(saved.status(), 200, await saved.text());
     const afterSave = await saved.json();
-    assert.equal(afterSave.versions.length, 1);
+    assert(afterSave.versions.some((version: { source: string }) => version.source === 'BANA'), 'initial programme was also versioned');
     assert.equal(afterSave.versions[0].source, 'ADMIN');
     b = (await account(memberB.request))!;
     const received = planFor(b.state, today).activities.find(item => item.id === target.id)!;

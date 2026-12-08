@@ -13,7 +13,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { accountRows, accountTransaction } from '../lib/server/account-storage';
 import { derive } from '../lib/server/accounts';
 import { createAdmin, resetAdminCredentials } from '../lib/server/admin-auth';
-import { placeholderEmail, usernamePattern } from '../lib/server/identity';
+import { placeholderEmail, testAccountsEnabled, usernamePattern } from '../lib/server/identity';
 import { writeSummary } from '../lib/server/member-summary';
 import { initialMember } from '../lib/member-data';
 
@@ -24,9 +24,13 @@ const fail = (message: string) => { console.error(message); process.exit(1); };
 const adminUsername = (process.env.ADMIN_INITIAL_USERNAME || 'tranbahieu').toLowerCase();
 if (!usernamePattern.test(adminUsername)) fail('ADMIN_INITIAL_USERNAME must be 3–32 characters: a–z, 0–9, dot, underscore or hyphen.');
 const adminPassword = process.env.ADMIN_INITIAL_PASSWORD ?? '';
+if (args.has('--test-accounts') && !testAccountsEnabled()) {
+  fail('Test account seeding requires BFIT_ENABLE_TEST_ACCOUNTS=1 on an isolated local database or Preview. It is blocked on Production.');
+}
 
-const [existingAdmin] = await accountRows<{ id: string }>('SELECT id FROM bfit_member.admin_users WHERE username = $1', [adminUsername])
+const [existingAdmin] = await accountRows<{ id: string; role: string }>('SELECT id, role FROM bfit_member.admin_users WHERE username = $1', [adminUsername])
   .catch(() => fail('Cannot reach the account database, or migration 004 is missing. Run `npm run db:migrate` for PostgreSQL first.') as never);
+if (existingAdmin && existingAdmin.role !== 'owner') fail('The initial username belongs to a different admin role. Use an unused username.');
 if (!existingAdmin || args.has('--reset-admin')) {
   if (adminPassword.length < 12) fail('Set ADMIN_INITIAL_PASSWORD (at least 12 characters) to create or reset the super admin.');
   if (existingAdmin) {
@@ -43,7 +47,6 @@ if (!existingAdmin || args.has('--reset-admin')) {
 }
 
 if (args.has('--test-accounts')) {
-  if (process.env.VERCEL_ENV === 'production') fail('Test accounts are not created from a production environment.');
   const password = process.env.TEST_ACCOUNT_PASSWORD || 'pass123';
   const reset = args.has('--reset-test-passwords');
   const accounts: Record<string, string> = {};
@@ -52,12 +55,11 @@ if (args.has('--test-accounts')) {
     const salt = randomBytes(16).toString('hex');
     const verifier = (await derive(password, salt)).toString('hex');
     accounts[username] = await accountTransaction(async query => {
-      const [existing] = await query<{ id: string }>('SELECT id FROM bfit_member.members WHERE username = $1', [username]);
+      const [existing] = await query<{ id: string; test_account: number }>(`SELECT m.id, a.test_account FROM bfit_member.members m
+        LEFT JOIN bfit_member.member_access a ON a.member_id = m.id WHERE m.username = $1`, [username]);
       const now = Date.now();
       if (existing) {
-        // Re-running keeps each tester's own data; only the access flag is ensured.
-        await query(`INSERT INTO bfit_member.member_access (member_id, status, created_at, updated_at, test_account) VALUES ($1,'active',$2,$2,1)
-          ON CONFLICT(member_id) DO UPDATE SET test_account = 1`, [existing.id, now]);
+        if (Number(existing.test_account) !== 1) return 'reserved by an existing member; skipped';
         if (reset) {
           await query('UPDATE bfit_member.members SET salt = $1, verifier = $2 WHERE id = $3', [salt, verifier, existing.id]);
           await query('DELETE FROM bfit_member.sessions WHERE member_id = $1', [existing.id]);

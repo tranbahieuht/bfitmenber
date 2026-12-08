@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import sharp from 'sharp';
 import { applyProposal, proposal } from '../lib/bana';
 import { weeklyReview } from '../lib/bana-review';
 import { applyCheckIn, bodySummary, bodyWeek, recordWeight, weightHistory } from '../lib/body';
@@ -8,12 +9,14 @@ import { allowsAutomaticChange, decideSchedule } from '../lib/member-actions';
 import { initialMember, planFor, type MemberState } from '../lib/member-data';
 import { blankProfile, buildProgram, stageProgramForDay } from '../lib/onboarding';
 import { isSleep, shiftDay, type DayPlan } from '../lib/plan';
-import { addLock, adminSavePlans, decideProposal, draftProgram, removeLock, setMode } from '../lib/program-governance';
+import { addLock, adminSavePlans, decideProposal, draftProgram, removeLock, restoreProgramVersion, setMode } from '../lib/program-governance';
 import { base32, totp } from '../lib/server/admin-auth';
 import { sanitizeJpeg } from '../lib/server/body-photos';
 import { manualEditsAllowed } from '../lib/server/member-program';
 import { summarize } from '../lib/server/member-summary';
 import { runLifeAction } from '../lib/server/life-service';
+import { saveWorkBlock } from '../lib/work-block';
+import { programDay, programPeriods } from '../lib/program';
 
 const today = '2026-12-09';
 const at = Date.parse(`${today}T03:00:00Z`);
@@ -157,6 +160,10 @@ test('admin edits are validated for safety, versioned and restorable', () => {
   assert('state' in saved, 'issue' in saved ? `${saved.issue} ${saved.details}` : '');
   assert.equal(coachMode(saved.state), 'HYBRID', 'supervised members default to HYBRID');
   assert.equal(planFor(saved.state, day).activities.find(item => item.id === 'admin-strength')?.detail?.sets, 3);
+  const period = programPeriods(saved.state, today).find(item => item.days[day])!;
+  const group = programDay(saved.state, period, day, today).groups.find(item => item.id === 'movement')!;
+  assert(group.tasks.some(item => item.id === 'admin-strength'), 'coach-created activities appear in the weekly program');
+  assert(!group.tasks.some(item => item.id === 'movement-session'), 'replaced activities are removed from the weekly program');
   const restored = restoreSnapshot(saved.state, saved.before, at);
   assert.deepEqual(planFor(restored, day), planFor(start, day));
   assert.deepEqual(snapshotDays(restored, [day]), saved.before);
@@ -193,19 +200,63 @@ test('member summaries surface who needs support', () => {
   assert.equal(summary.checkInWeek, week);
 });
 
-test('photo sanitising removes metadata and rejects other files', () => {
-  const segment = (marker: number, body: Buffer) => Buffer.concat([Buffer.from([0xff, marker, (body.length + 2) >> 8, (body.length + 2) & 255]), body]);
-  const sof = Buffer.from([8, 0, 120, 0, 100, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
-  const jpeg = Buffer.concat([Buffer.from([0xff, 0xd8]), segment(0xe0, Buffer.from('JFIF\0\x01\x01\0\0\x01\0\x01\0\0', 'binary')),
-    segment(0xe1, Buffer.from('Exif\0\0GPS-LATITUDE-10.77', 'binary')), segment(0xfe, Buffer.from('camera serial')),
-    segment(0xc0, sof), segment(0xda, Buffer.from([1, 1, 0, 0, 63, 0])), Buffer.alloc(200, 0x55), Buffer.from([0xff, 0xd9])]);
-  const clean = sanitizeJpeg(jpeg);
+test('photo decoder removes metadata and trailing bytes, and rejects corrupt JPEGs', async () => {
+  const jpeg = await sharp({ create: { width: 100, height: 120, channels: 3, background: '#848c95' } })
+    .withExif({ IFD0: { Artist: 'private camera serial' } }).jpeg({ progressive: true }).toBuffer();
+  const clean = await sanitizeJpeg(Buffer.concat([jpeg, Buffer.from('private trailing bytes')]));
   assert(clean);
   assert.equal(clean.width, 100);
   assert.equal(clean.height, 120);
-  assert(!clean.bytes.includes(Buffer.from('GPS')));
   assert(!clean.bytes.includes(Buffer.from('camera serial')));
-  assert.equal(sanitizeJpeg(Buffer.from('<svg onload="alert(1)"></svg>'.padEnd(300))), undefined);
+  assert(!clean.bytes.includes(Buffer.from('private trailing bytes')));
+  assert.equal((await sharp(clean.bytes).metadata()).exif, undefined);
+  assert.equal(await sanitizeJpeg(jpeg.subarray(0, jpeg.length - 12)), undefined);
+  assert.equal(await sanitizeJpeg(Buffer.from('not an image'.padEnd(300))), undefined);
+});
+
+test('an old BANA proposal cannot replace work added after drafting', () => {
+  const start = member();
+  const next = shiftDay(week, 7);
+  const drafted = draftProgram(start, next, today, at, 'admin');
+  assert('state' in drafted);
+  const changed = saveWorkBlock(drafted.state, next, today, 600, { title: 'Lịch mới', start: 660, end: 700 }, at);
+  assert(!('error' in changed));
+  const outcome = decideProposal(changed.state, drafted.proposal.id, true, 'coach', today, at);
+  assert('issue' in outcome && /đã thay đổi/.test(outcome.issue));
+});
+
+test('program editor and restore reject a sleep block conflicting with the following morning', () => {
+  const start = member();
+  const later = shiftDay(today, 1);
+  const overnight = planFor(start, today);
+  const morning = planFor(start, later);
+  const hard = { ...overnight, activities: overnight.activities.map(item => isSleep(item) ? { ...item, duration: 10 * 60 } : item) };
+  assert('issue' in adminSavePlans(start, { [today]: hard }, today, at));
+  const restored = restoreProgramVersion(start, { [today]: { baseline: null, override: hard } }, today, at);
+  assert('issue' in restored && restored.details?.some(detail => detail.includes('ngày tiếp theo')));
+  assert(morning.activities.length > 0);
+});
+
+test('locked weeks block a new work block and empty movement locks block weekly changes', () => {
+  const start = member();
+  const frozen = addLock(start, { scope: 'week', day: today, reason: 'Đã duyệt' }, 'coach', at);
+  assert('state' in frozen);
+  assert('error' in saveWorkBlock(frozen.state, today, today, 600, { title: 'Công việc', start: 660, end: 700 }, at));
+  const next = shiftDay(week, 7);
+  const group = addLock(start, { scope: 'group', category: 'movement', day: next, reason: 'Giữ nhóm' }, 'coach', at);
+  assert('state' in group);
+  const drafted = draftProgram(group.state, next, today, at, 'admin');
+  assert('state' in drafted);
+  assert(!Object.values(drafted.proposal.days).some(day => day.activities.some(item => item.category === 'movement')));
+});
+
+test('admin recovery guidance applies to new schedules', () => {
+  const start = member();
+  const next = shiftDay(week, 7);
+  const state = { ...start, coach: { mode: 'HYBRID' as const, locks: [], proposals: [], guidance: 'rest' as const } };
+  const { days } = buildProgram(state, profile, next, undefined, today);
+  assert(!Object.values(days).some(day => day.activities.some(item => item.category === 'movement')));
+  assert(Object.values(days).every(day => day.activities.some(isSleep)));
 });
 
 test('TOTP matches the RFC 6238 reference value', () => {

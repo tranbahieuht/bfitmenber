@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import type { ChatEntry } from '../../../lib/bana';
-import { allowsAutomaticChange, decideSchedule } from '../../../lib/member-actions';
+import { allowsAutomaticChange, decideSchedule, scheduleLock } from '../../../lib/member-actions';
 import { localDay, localMinute } from '../../../lib/plan';
 import { actionFingerprint, allowAccountAction, authorizedOrigin, cookieName, findAccount, receiptFor, saveState } from '../../../lib/server/accounts';
 import { AccountStorageUnavailable } from '../../../lib/server/account-storage';
@@ -13,7 +13,6 @@ import { addNotices } from '../../../lib/life-notices';
 import { runLifeAction } from '../../../lib/server/life-service';
 import { banaStreamType, type BanaStage } from '../../../lib/bana-stream';
 import type { MemberAccount } from '../../../lib/member-data';
-import { proposalBlocked } from '../../../lib/coach';
 import type { LogEntry } from '../../../lib/server/audit';
 
 export const runtime = 'nodejs';
@@ -86,7 +85,7 @@ async function completeReply(account: MemberAccount, token: string | undefined, 
     let state = account.state;
     const logs: Omit<LogEntry, 'memberId'>[] = [];
     // A suggestion that touches a coach-locked activity or day is never offered.
-    const blocked = suggested && proposalBlocked(state, suggested.day, suggested.changes, +now);
+    const blocked = suggested && scheduleLock(state, suggested, +now);
     const draft = blocked ? undefined : suggested;
     if (blocked && suggested) logs.push({ actor: 'BANA', source: 'BANA', event: 'chat.proposal', outcome: 'rejected',
       summary: `Ngày ${suggested.day}: đề xuất ${suggested.changes.length} thay đổi bị từ chối vì người phụ trách đã khóa (${blocked.scope}).` });

@@ -17,6 +17,12 @@ export function allowsAutomaticChange(member: MemberState, draft: SchedulePropos
 
 export type ProposalDecision = 'applied' | 'dismissed' | 'stale' | 'duplicate';
 
+export function scheduleLock(member: MemberState, draft: ScheduleProposal, at: number) {
+  const frames = draft.workFrames;
+  return proposalBlocked(member, draft.day, [...draft.changes,
+    ...[...(frames?.before ?? []), ...(frames?.after ?? [])].map(after => ({ after }))], at);
+}
+
 export function recordSchedule(member: MemberState, draft: ScheduleProposal, plan: DayPlan, at: number): MemberState {
   return {
     ...member,
@@ -44,7 +50,7 @@ export function validateSchedule(member: MemberState, draft: ScheduleProposal, t
 export function decideSchedule(member: MemberState, draft: ScheduleProposal, accept: boolean, today: string, now: number, elapsed = false): { state: MemberState; decision: ProposalDecision; blocked?: CoachLock } {
   if (member.decisions[draft.id]) return { state: member, decision: 'duplicate' };
   // Coach locks are checked when the change is applied, not only when it was suggested.
-  const blocked = accept ? proposalBlocked(member, draft.day, [...draft.changes, ...(draft.workFrames?.after ?? []).map(after => ({ after }))], now) : undefined;
+  const blocked = accept ? scheduleLock(member, draft, now) : undefined;
   if (blocked) return { state: { ...member, decisions: { ...member.decisions, [draft.id]: 'stale' } }, decision: 'stale', blocked };
   const mayApply = accept && !elapsed && draft.day >= today;
   const work = draft.changes.some(change => change.after.origin === 'member' && !change.after.category);
@@ -55,10 +61,11 @@ export function decideSchedule(member: MemberState, draft: ScheduleProposal, acc
     : { ...member, decisions: { ...member.decisions, [draft.id]: decision } } };
 }
 
-export function reverseSchedule(member: MemberState, day: string, today: string): { state: MemberState; draft?: ScheduleProposal; error?: string } {
+export function reverseSchedule(member: MemberState, day: string, today: string, now = Date.now()): { state: MemberState; draft?: ScheduleProposal; error?: string } {
   if (day < today) return { state: member, error: 'Lịch đã qua được giữ nguyên trong hành trình.' };
   const draft = member.undo[day];
   if (!draft) return { state: member, error: 'Chưa có thay đổi nào để hoàn tác.' };
+  if (scheduleLock(member, draft, now)) return { state: member, error: 'Lịch đã được người phụ trách khóa.' };
   const current = planFor(member, day, today);
   const frames = draft.workFrames;
   if (frames?.after.some(frame => !current.activities.some(item => item.id === frame.id && sameActivity(item, frame)))) {

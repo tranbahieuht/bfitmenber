@@ -106,6 +106,11 @@ export type AdminMemberView = Omit<MemberRecord, 'state'> & { state: Omit<Member
 export function adminView(record: MemberRecord): AdminMemberView {
   const { chats: _chats, activeChats: _active, coachDraft: _draft, reflections: _reflections, issued: _issued, undo: _undo, ...state } = record.state;
   void [_chats, _active, _draft, _reflections, _issued, _undo];
+  if (state.life) {
+    const { memories: _memories, ...life } = state.life;
+    void _memories;
+    state.life = life;
+  }
   return { ...record, state };
 }
 
@@ -129,7 +134,7 @@ export async function sharedPhotos(record: MemberRecord) {
 }
 
 export async function adminWrite(admin: Admin, record: MemberRecord, expected: number, state: MemberState, effects: Omit<StateEffects, 'admin'>) {
-  return saveState({ id: record.id }, expected, state, undefined, { ...effects, admin: true,
+  return saveState(record, expected, state, undefined, { ...effects, admin: true, actor: admin.email,
     logs: (effects.logs ?? []).map(entry => ({ ...entry, actor: entry.source === 'ADMIN' ? admin.email : entry.actor })) });
 }
 
