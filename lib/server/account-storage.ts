@@ -1,9 +1,11 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import postgres from 'postgres';
 
-type Value = string | number;
+type Value = string | number | Buffer | null;
+type Row = Record<string, unknown>;
+export type AccountQuery = <T extends Row = Row>(query: string, values?: Value[]) => Promise<T[]>;
 export interface Receipt { action: string; requestId: string; fingerprint: string }
 
 export class AccountStorageUnavailable extends Error {}
@@ -63,6 +65,11 @@ function local() {
       COMMIT;
     `);
   }
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0) < 3) {
+    const ddl = readFileSync(join(process.cwd(), 'migrations', '003_body_admin.sql'), 'utf8')
+      .split('-- PostgreSQL only')[0].replaceAll('bfit_member.', '').replaceAll('BYTEA', 'BLOB');
+    db.exec(`BEGIN IMMEDIATE;${ddl} PRAGMA user_version = 3; COMMIT;`);
+  }
   sqlite = db;
   return db;
 }
@@ -84,61 +91,67 @@ function localRows<T extends Record<string, unknown>>(query: string, values: Val
 
 export async function redeemPasswordReset(digest: string, salt: string, verifier: string) {
   const claim = 'DELETE FROM bfit_member.password_resets WHERE digest = $1 AND expires > $2 RETURNING member_id';
-  const change = 'UPDATE bfit_member.members SET salt = $1, verifier = $2 WHERE id = $3 RETURNING id';
+  const change = `UPDATE bfit_member.members SET salt = $1, verifier = $2 WHERE id = $3
+    AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access WHERE member_id = $3 AND status = 'locked') RETURNING id`;
   const revoke = 'DELETE FROM bfit_member.sessions WHERE member_id = $1';
   const parameters = [digest, Date.now()];
-  try {
-    const db = remote();
-    if (db) return await db.begin(async tx => {
-      const [token] = await tx.unsafe<{ member_id: string }[]>(claim, parameters);
-      if (!token) return false;
-      const updated = await tx.unsafe(change, [salt, verifier, token.member_id]);
-      await tx.unsafe(revoke, [token.member_id]);
-      return updated.length === 1;
-    });
-    const connection = local();
-    connection.exec('BEGIN IMMEDIATE');
-    try {
-      const [token] = localRows<{ member_id: string }>(claim, parameters);
-      const updated = token ? localRows(change, [salt, verifier, token.member_id]) : [];
-      if (token) localRows(revoke, [token.member_id]);
-      connection.exec('COMMIT');
-      return updated.length === 1;
-    } catch (error) {
-      connection.exec('ROLLBACK');
-      throw error;
-    }
-  } catch { throw new AccountStorageUnavailable(); }
+  return accountTransaction(async query => {
+    const [token] = await query<{ member_id: string }>(claim, parameters);
+    if (!token || !(await query(change, [salt, verifier, token.member_id])).length) return false;
+    await query(revoke, [token.member_id]);
+    await query("UPDATE bfit_member.member_access SET status = 'active' WHERE member_id = $1 AND status = 'invited'", [token.member_id]);
+    return true;
+  });
 }
 
 export async function accountRows<T extends Record<string, unknown>>(query: string, values: Value[] = []): Promise<T[]> {
   try {
     const db = remote();
-    return db ? await db.unsafe<T[]>(query, values) : localRows<T>(query, values);
+    if (db) return await db.unsafe<T[]>(query, values);
+    await localQueue;
+    return localRows<T>(query, values);
   } catch { throw new AccountStorageUnavailable(); }
 }
 
-export async function writeAccountState(id: string, revision: number, payload: string, receipt?: Receipt) {
-  const values = [payload, id, revision];
-  if (!receipt) return Boolean((await accountRows(update, values)).length);
-  const auditValues = [id, receipt.requestId, receipt.fingerprint, receipt.action, Date.now()];
+export class TransactionConflict extends Error {}
+
+// SQLite stays synchronous within a transaction. The queue prevents other
+// local requests from borrowing the connection during callbacks that await.
+let localQueue = Promise.resolve();
+
+export async function accountTransaction<T>(run: (query: AccountQuery) => Promise<T>): Promise<T> {
   try {
     const db = remote();
-    if (db) return await db.begin(async transaction => {
-      const applied = Boolean((await transaction.unsafe(update, values)).length);
-      if (applied) await transaction.unsafe(audit, auditValues);
-      return applied;
-    });
-    const connection = local();
-    connection.exec('BEGIN IMMEDIATE');
+    if (db) return await db.begin(async tx => run(<R extends Row>(query: string, values: Value[] = []) => tx.unsafe<R[]>(query, values))) as T;
+    let release!: () => void;
+    const previous = localQueue;
+    localQueue = new Promise<void>(resolve => { release = resolve; });
+    await previous;
     try {
-      const applied = Boolean(localRows(update, values).length);
-      if (applied) localRows(audit, auditValues);
-      connection.exec('COMMIT');
-      return applied;
-    } catch (error) {
-      connection.exec('ROLLBACK');
-      throw error;
-    }
-  } catch { throw new AccountStorageUnavailable(); }
+      const connection = local();
+      connection.exec('BEGIN IMMEDIATE');
+      try {
+        const result = await run(async <R extends Row>(query: string, values: Value[] = []) => localRows<R>(query, values));
+        connection.exec('COMMIT');
+        return result;
+      } catch (error) {
+        connection.exec('ROLLBACK');
+        throw error;
+      }
+    } finally { release(); }
+  } catch (error) {
+    if (error instanceof TransactionConflict) throw error;
+    throw new AccountStorageUnavailable();
+  }
+}
+
+export async function writeAccountState(id: string, revision: number, payload: string, receipt?: Receipt, extra?: (query: AccountQuery) => Promise<void>) {
+  const values = [payload, id, revision];
+  if (!receipt && !extra) return Boolean((await accountRows(update, values)).length);
+  return accountTransaction(async query => {
+    if (!(await query(update, values)).length) return false;
+    if (receipt) await query(audit, [id, receipt.requestId, receipt.fingerprint, receipt.action, Date.now()]);
+    if (extra) await extra(query);
+    return true;
+  });
 }

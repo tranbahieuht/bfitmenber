@@ -40,6 +40,8 @@ const CoachPreparation = dynamic(() => import('./program-journey').then(module =
 const LifeSettings = dynamic(() => import('./life-settings').then(module => module.LifeSettings), { loading });
 const LifeCheckIn = dynamic(() => import('./life-settings').then(module => module.LifeCheckIn), { loading });
 const TimeLifeTasks = dynamic(() => import('./timelife-tasks').then(module => module.TimeLifeTasks), { loading });
+const AccountProfile = dynamic(() => import('./account-profile').then(module => module.AccountProfile), { loading });
+const BodyProgress = dynamic(() => import('./body-progress').then(module => module.BodyProgress), { loading });
 
 function currentRoute() {
   return window.location.hash.slice(1);
@@ -245,6 +247,10 @@ export function MemberLayout() {
       const current = planFor(previous, day, today);
       const item = current.activities.find(activity => activity.id === id);
       if (!item || isProtected(item) || action === 'skip' && (item.locked || item.completed || item.content && item.category !== 'movement')) return previous;
+      if (item.adminLock) {
+        notice = 'Hoạt động này do người phụ trách khóa. Bạn vẫn có thể đánh dấu hoàn thành.';
+        return previous;
+      }
       const restored = action === 'skip' && item.skipped;
       if (restored && previous.life?.deferred?.some(move => !move.undone && move.sourceDay === day && move.before.id === id)) {
         notice = 'Buổi tập này đã chuyển ngày. Bạn có thể hoàn tác trong Chương trình cá nhân.';
@@ -330,7 +336,7 @@ export function MemberLayout() {
 
   async function saveWork(input: WorkBlock) {
     const result = await memberCommand<{ issue?: string; changedIds?: string[] }>({ action: 'work-block', day, ...input });
-    if (!result) return 'Ch?a l?u ???c c?ng vi?c. H?y th? l?i.';
+    if (!result) return 'Chưa lưu được công việc. Hãy thử lại.';
     const { issue, changedIds: moved = [] } = result;
     if (issue) return issue;
     if (moved.length) showPhase(day, 'completed', moved);
@@ -479,9 +485,12 @@ export function MemberLayout() {
                     onConfirm={startProgram} onToggle={toggleTaskOn}
                     onCheckIn={value => updateMember(previous => ({ ...previous, checkIns: { ...previous.checkIns, [today]: value } }))} /> : loading())}
                   {(view === 'tien-do' || view === 'cai-dat') && (
-                    <h1 className="page-title">{view === 'cai-dat' ? 'Cài đặt' : 'Hành trình'}</h1>
+                    <h1 className="page-title">{view === 'cai-dat' ? 'Tài khoản' : 'Tiến trình'}</h1>
                   )}
-                  {view === 'tien-do' && today && <ProgressTrends key={account.id} today={today} member={member} />}
+                  {view === 'tien-do' && today && <>
+                    <BodyProgress key={`body:${account.id}`} member={member} today={today} />
+                    <ProgressTrends key={account.id} today={today} member={member} />
+                  </>}
                   {view === 'cai-dat' && <>
                     <nav className="account-sections" aria-label="Các mục cài đặt">
                       {([{ id: 'ho-so', title: 'Hồ sơ' }, { id: 'bana', title: 'BANA' }, { id: 'chung', title: 'Chung' }, { id: 'ho-tro', title: 'Hỗ trợ' }] as const)
@@ -492,7 +501,8 @@ export function MemberLayout() {
                       <CoachPreparation key={account.id} draft={member.coachDraft}
                         onSave={coachDraft => updateMember(previous => ({ ...previous, coachDraft }))} />
                     </section> : <>
-                    <MemberSettings section={settingsSection} name={member.name} mode={autonomyOf(member)} protectedTime={member.protectedTime} accountEmail={account.email}
+                    {settingsSection === 'ho-so' && today && <AccountProfile key={account.id} member={member} email={account.email} today={today} />}
+                    {settingsSection !== 'ho-so' && <MemberSettings section={settingsSection} name={member.name} mode={autonomyOf(member)} protectedTime={member.protectedTime} accountEmail={account.email}
                     onName={async name => {
                       const saved = await updateMember(previous => ({ ...previous, name }));
                       if (saved) announce('Đã lưu tên hiển thị.');
@@ -503,7 +513,7 @@ export function MemberLayout() {
                       const saved = await updateMember(previous => ({ ...previous, protectedTime }));
                       if (saved) announce('Đã lưu khung giờ được bảo vệ.');
                       return saved;
-                    }} onExport={exportData} />
+                    }} onExport={exportData} />}
                     <LifeSettings key={`${account.id}:${settingsSection}`} member={member} section={settingsSection} />
                     </>}
                   </>}

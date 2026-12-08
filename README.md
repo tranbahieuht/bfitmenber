@@ -25,6 +25,18 @@ To transfer a persistent SQLite installation, set `BFIT_SQLITE_IMPORT_FILE` to t
 
 Apply migration `002_password_resets.sql` to the intended PostgreSQL database. The migration command applies both SQL files in order. Configure the canonical HTTPS `BFIT_APP_ORIGIN`, a Resend server key in `BFIT_RESET_MAIL_KEY` and a verified sender in `BFIT_RESET_MAIL_FROM`. The app uses an expiring single-use link and revokes prior sessions after a successful reset. The mail fixture in the local browser suite receives synthetic messages on loopback. [Resend Send Email API](https://resend.com/docs/api-reference/emails/send-email)
 
+## Body tracking and BFit Admin
+
+Apply migration `003_body_admin.sql` (`npm run db:migrate` applies every file in order; local SQLite applies it automatically). It adds access status, summaries, private body photos, admin identities, assignments, programme versions and the operational log.
+
+Create the first admin from a trusted machine against the intended database. Nothing is hard-coded in the source:
+
+```sh
+BFIT_POSTGRES_URL=postgres://… npm run admin:create -- --email owner@your-domain
+```
+
+The command prints a generated password (or uses `BFIT_ADMIN_PASSWORD`) and a TOTP secret once. Add the secret to an authenticator app, sign in at `/admin/login`, then change the password in **Cài đặt**. Owners create coach accounts there and assign members from each member's profile. The member interface never links to `/admin`.
+
 ## Verify
 
 ```sh
@@ -40,3 +52,4 @@ The browser suite runs the production build on localhost against local SQLite an
 
 - [Architecture, TimeLife and API contracts](docs/bana-beta.md)
 - [Feature matrix, verification and operational checklist](docs/bana-quality.md)
+- [Body tracking, admin and governance](docs/body-admin.md)

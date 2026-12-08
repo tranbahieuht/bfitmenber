@@ -1,7 +1,7 @@
 import { ArrowUpRight, Check, ChevronDown, Clock3, LockKeyhole, Sparkles } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { forwardRef, useId, useRef, useState } from 'react';
-import { activityKind, activityKinds, canEditActivity, canManageActivity, clock, formatDuration, isPending, isProtected, nextActivity, ordered, type Activity } from '../lib/plan';
+import { activityKind, activityKinds, canEditActivity, canManageActivity, clock, detailSummary, formatDuration, isPending, isProtected, nextActivity, ordered, type Activity } from '../lib/plan';
 import { programContent } from '../lib/onboarding';
 import type { ActivityFeedback } from '../lib/life-data';
 import { GlassSurface } from './glass';
@@ -79,7 +79,11 @@ const TimelineItem = forwardRef<HTMLLIElement, ActivityProps>(function TimelineI
               transition={{ duration: reducedMotion ? 0 : timing.hover, ease: timing.ease }}>
               <div className="activity-detail-line">
                 <span><Clock3 size={14} aria-hidden="true" />{overnight ? `Đến ${clock(activity.start + activity.duration)} hôm sau` : formatDuration(activity.duration)}
-                  {isProtected(activity) ? ' · Được bảo vệ' : showWorkKind && (activity.locked ? ' · Đã khóa' : activity.window ? ' · Linh hoạt' : ' · Cố định')}</span>
+                  {isProtected(activity) ? ' · Được bảo vệ' : activity.adminLock ? ' · Người phụ trách đã khóa' : showWorkKind && (activity.locked ? ' · Đã khóa' : activity.window ? ' · Linh hoạt' : ' · Cố định')}</span>
+                {activity.detail && <div className="activity-coach">
+                  {detailSummary(activity.detail) && <strong>{detailSummary(activity.detail)}</strong>}
+                  {activity.detail.note && <p>{activity.detail.note}</p>}
+                </div>}
                 {activity.content && <details className="activity-guidance">
                   <summary>Hướng dẫn</summary>
                   <ul>{programContent[activity.content].steps.map(step => <li key={step}>{step}</li>)}</ul>
@@ -94,7 +98,7 @@ const TimelineItem = forwardRef<HTMLLIElement, ActivityProps>(function TimelineI
                   {onEdit && <button type="button" onClick={onEdit}>Dời lịch</button>}
                   {editUrl && <a href={editUrl}>Dời lịch</a>}
                   {banaUrl && <a href={banaUrl}><Sparkles size={13} aria-hidden="true" />Hỏi BANA</a>}
-                  {onLock && <button type="button" onClick={onLock}><LockKeyhole size={13} aria-hidden="true" />{activity.locked ? 'Mở khóa' : 'Khóa lịch'}</button>}
+                  {onLock && !activity.adminLock && <button type="button" onClick={onLock}><LockKeyhole size={13} aria-hidden="true" />{activity.locked ? 'Mở khóa' : 'Khóa lịch'}</button>}
                   {onRemove && (confirmDelete ? <>
                     <button type="button" className="activity-delete" onClick={() => { setConfirmDelete(false); onRemove(); }}>Xác nhận xóa</button>
                     <button type="button" ref={button => { button?.focus({ preventScroll: true }); }}

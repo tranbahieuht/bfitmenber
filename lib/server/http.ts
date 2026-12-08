@@ -6,9 +6,9 @@ export function storageUnavailable() {
     { status: 503, headers: { 'Cache-Control': 'no-store' } });
 }
 
-export function withAccountStorage(handler: (request: NextRequest) => Promise<Response>) {
-  return async (request: NextRequest) => {
-    try { return await handler(request); }
+export function withAccountStorage<A extends unknown[]>(handler: (request: NextRequest, ...context: A) => Promise<Response>) {
+  return async (request: NextRequest, ...context: A) => {
+    try { return await handler(request, ...context); }
     catch (error) {
       if (error instanceof AccountStorageUnavailable) return storageUnavailable();
       throw error;

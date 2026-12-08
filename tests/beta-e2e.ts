@@ -142,7 +142,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     await page.waitForURL('**/#bat-dau');
     if (!postgres) {
       const migrated = new DatabaseSync(join(dir, 'members.sqlite'), { readOnly: true });
-      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 2);
+      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 3);
       assert.equal(migrated.prepare('SELECT revision FROM members WHERE id = ?').get(legacyId)?.revision, 4);
       migrated.close();
     }
@@ -181,19 +181,19 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     await page.goto(site + '/#hom-nay');
     await page.getByRole('heading', { name: 'Hôm nay', exact: true }).waitFor();
     await page.goto(site + '/#tien-do');
-    await page.getByRole('heading', { name: 'Hành trình', exact: true }).waitFor();
+    await page.getByRole('heading', { name: 'Tiến trình', exact: true, level: 1 }).waitFor();
+    await page.getByRole('button', { name: 'Cập nhật tiến trình tuần này' }).waitFor();
     await page.getByRole('region', { name: 'Nhịp sống của bạn' }).waitFor();
     assert.equal(await page.getByRole('navigation', { name: 'Điều hướng chính' }).getByText('Cài đặt').count(), 0);
-    const accountTrigger = page.locator('.account-sidebar button[aria-expanded]');
-    await accountTrigger.focus();
-    await page.keyboard.press('Enter');
-    await page.getByRole('navigation', { name: 'Tài khoản', exact: true }).getByText('Tùy chỉnh BANA').waitFor();
-    await page.keyboard.press('Escape');
-    assert.equal(await accountTrigger.getAttribute('aria-expanded'), 'false');
-    assert(await accountTrigger.evaluate(element => document.activeElement === element));
-    await accountTrigger.click();
-    await page.getByRole('heading', { name: 'Hành trình', exact: true }).click();
-    assert.equal(await accountTrigger.getAttribute('aria-expanded'), 'false');
+    // The account entry at the bottom left opens the account page directly.
+    const accountEntry = page.locator('.account-sidebar a');
+    await accountEntry.getByText('Tài khoản và hồ sơ').waitFor();
+    await accountEntry.click();
+    await page.getByRole('heading', { name: 'Tài khoản', exact: true, level: 1 }).waitFor();
+    await page.getByRole('heading', { name: 'Body Profile' }).waitFor();
+    await page.getByRole('navigation', { name: 'Các mục cài đặt' }).getByRole('link', { name: 'BANA', exact: true }).waitFor();
+    await page.goto(site + '/#tien-do');
+    await page.getByRole('heading', { name: 'Tiến trình', exact: true, level: 1 }).waitFor();
     await page.getByRole('button', { name: '30 ngày' }).click();
     assert.equal(await page.getByRole('region', { name: 'Xu hướng thực hiện' }).getByRole('button').count(), 32);
     await page.getByText('Hôm nay bạn cảm thấy thế nào?', { exact: true }).click();
@@ -337,14 +337,18 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     assert.match(await page.locator('[data-activity="night-rest"]').innerText(), /22:15/);
 
     await page.goto(site + '/#cai-dat?muc=ho-so');
-    await page.getByText('Hồ sơ lối sống', { exact: true }).click();
-    await page.getByLabel('Cân nặng (kg)').fill('68');
-    await page.getByRole('group', { name: 'Dị ứng thực phẩm' }).getByLabel('Cá', { exact: true }).check();
+    await page.getByLabel('Cân nặng hiện tại (kg)').fill('68');
     await page.getByRole('button', { name: 'Lưu hồ sơ', exact: true }).click();
+    await page.getByText('Đã lưu hồ sơ.', { exact: false }).waitFor();
+    assert.equal((await account()).state.life.profile.weightKg, 68);
+    await page.getByText('Dinh dưỡng, tập luyện và nhịp sống', { exact: true }).click();
+    await page.getByRole('group', { name: 'Dị ứng thực phẩm' }).getByLabel('Cá', { exact: true }).check();
+    await page.getByRole('button', { name: 'Lưu dinh dưỡng và nhịp sống', exact: true }).click();
     await page.getByText('Đã lưu thay đổi.', { exact: true }).waitFor();
+    assert.equal((await account()).state.life.profile.weightKg, 68, 'saving lifestyle settings keeps the measured weight');
     assert.deepEqual((await account()).state.life.profile.allergies, ['fish']);
     const screens = { 'hom-nay': 'Hôm nay', bana: 'BANA', 'lich-trinh': 'Lịch trình',
-      'suc-khoe': 'Chương trình cá nhân', 'tien-do': 'Hành trình', 'cai-dat': 'Cài đặt' };
+      'suc-khoe': 'Chương trình cá nhân', 'tien-do': 'Tiến trình', 'cai-dat': 'Tài khoản' };
     for (const [screen, heading] of Object.entries(screens)) {
       await page.goto(`${site}/#${screen}`);
       await page.getByRole('heading', { name: heading, exact: true, level: 1 }).waitFor();
@@ -371,11 +375,11 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     const mobile = await otherDevice.newPage();
     await mobile.goto(site + '/#tien-do');
     await mobile.reload();
-    await mobile.getByRole('heading', { name: 'Hành trình', exact: true }).waitFor();
+    await mobile.getByRole('heading', { name: 'Tiến trình', exact: true }).waitFor();
     assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
-    await mobile.locator('.account-compact button[aria-expanded]').click();
-    await mobile.getByRole('navigation', { name: 'Tài khoản', exact: true }).getByRole('link', { name: 'Cài đặt', exact: true }).click();
-    await mobile.getByRole('heading', { name: 'Cài đặt', exact: true }).waitFor();
+    await mobile.locator('.account-compact a').click();
+    await mobile.getByRole('heading', { name: 'Tài khoản', exact: true, level: 1 }).waitFor();
+    assert.equal(await mobile.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
     const rejected = await second.request.post(site + '/api/session', { headers, data: { action: 'delete-account', password: 'wrong' } });
     assert.equal(rejected.status(), 403);
     const deleted = await second.request.post(site + '/api/session', { headers, data: { action: 'delete-account', password } });
@@ -415,6 +419,10 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     assert.equal(newLogin.status(), 200, await newLogin.text());
     assert.equal((await account(recovery.request)).id, firstApproved.id);
     assert.equal(mail.length, 1);
+  } catch (error) {
+    // Report the real failure; on Windows a cleanup error could otherwise replace it.
+    console.error(error);
+    throw error;
   } finally {
     await browser?.close();
     await stopApp();

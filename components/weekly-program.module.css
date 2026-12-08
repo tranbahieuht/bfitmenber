@@ -152,3 +152,5 @@
   .weekContent, .dialog[open] { animation: none; }
   .groupButton { transition: none; }
 }
+.coachNote { --radius: 18px; display: grid; gap: 4px; margin: 0; padding: 14px 16px; color: #c9d2e1; font-size: 13px; line-height: 1.5; }
+.coachNote strong { color: #eef3fb; font-size: 13px; }

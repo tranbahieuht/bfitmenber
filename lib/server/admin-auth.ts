@@ -1,0 +1,177 @@
+import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import type { NextRequest } from 'next/server';
+import { accountRows, accountTransaction } from './account-storage';
+import { derive, digest, limit } from './accounts';
+
+export const adminCookie = 'bfit_admin';
+export const adminSessionSeconds = 12 * 60 * 60;
+
+export type AdminRole = 'owner' | 'coach';
+export interface Admin { id: string; email: string; role: AdminRole }
+
+const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+
+export function base32(bytes: Buffer) {
+  let bits = 0;
+  let value = 0;
+  let output = '';
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += alphabet[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) output += alphabet[(value << (5 - bits)) & 31];
+  return output;
+}
+
+function fromBase32(text: string) {
+  let bits = 0;
+  let value = 0;
+  const bytes: number[] = [];
+  for (const char of text.replace(/=+$/, '').toUpperCase()) {
+    const index = alphabet.indexOf(char);
+    if (index < 0) throw new Error('Invalid secret');
+    value = (value << 5) | index;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 255);
+      bits -= 8;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+// RFC 6238 time-based one-time password (SHA-1, 30 seconds, 6 digits).
+export function totp(secret: string, step: number) {
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(step));
+  const hash = createHmac('sha1', fromBase32(secret)).update(counter).digest();
+  const offset = hash[hash.length - 1] & 15;
+  const code = (hash.readUInt32BE(offset) & 0x7fffffff) % 1_000_000;
+  return String(code).padStart(6, '0');
+}
+
+export function currentStep(now = Date.now()) {
+  return Math.floor(now / 30_000);
+}
+
+function matchingStep(secret: string, code: string, now = Date.now()) {
+  if (!/^\d{6}$/.test(code)) return undefined;
+  const step = currentStep(now);
+  for (const candidate of [step - 1, step, step + 1]) {
+    const expected = Buffer.from(totp(secret, candidate));
+    if (timingSafeEqual(expected, Buffer.from(code))) return candidate;
+  }
+  return undefined;
+}
+
+export function provisioningUri(email: string, secret: string) {
+  return `otpauth://totp/${encodeURIComponent(`BFit Admin:${email}`)}?secret=${secret}&issuer=${encodeURIComponent('BFit Admin')}&period=30&digits=6`;
+}
+
+export async function createAdmin(email: string, password: string, role: AdminRole) {
+  const id = randomUUID();
+  const salt = randomBytes(16).toString('hex');
+  const verifier = (await derive(password, salt)).toString('hex');
+  const secret = base32(randomBytes(20));
+  const rows = await accountRows(`INSERT INTO bfit_member.admin_users (id, email, role, salt, verifier, mfa, created_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(email) DO NOTHING RETURNING id`, [id, email.toLowerCase(), role, salt, verifier, secret, Date.now()]);
+  return rows.length ? { id, secret, uri: provisioningUri(email.toLowerCase(), secret) } : undefined;
+}
+
+export async function allowAdminAttempt(email: string) {
+  const interval = 15 * 60_000;
+  return await limit('admin-login:all', 60, interval) && await limit(`admin-login:${digest(email.toLowerCase())}`, 6, interval);
+}
+
+export async function verifyAdmin(email: string, password: string, code: string) {
+  const [row] = await accountRows<{ id: string; email: string; role: AdminRole; salt: string; verifier: string; mfa: string; status: string }>(
+    'SELECT id, email, role, salt, verifier, mfa, status FROM bfit_member.admin_users WHERE email = $1', [email.toLowerCase()]);
+  const calculated = await derive(password, row?.salt ?? '0'.repeat(32));
+  const expected = Buffer.from(row?.verifier ?? '00'.repeat(32), 'hex');
+  if (!row || row.status !== 'active' || expected.length !== calculated.length || !timingSafeEqual(expected, calculated)) return undefined;
+  const step = matchingStep(row.mfa, code);
+  if (step === undefined) return undefined;
+  // Each code is accepted once.
+  const claimed = await accountRows('UPDATE bfit_member.admin_users SET last_step = $1 WHERE id = $2 AND last_step < $1 RETURNING id', [step, row.id]);
+  return claimed.length ? { id: row.id, email: row.email, role: row.role } : undefined;
+}
+
+export async function startAdminSession(admin: Admin) {
+  const token = randomBytes(32).toString('base64url');
+  const now = Date.now();
+  await accountRows('DELETE FROM bfit_member.admin_sessions WHERE expires <= $1', [now]);
+  await accountRows('INSERT INTO bfit_member.admin_sessions (digest, admin_id, expires) VALUES ($1,$2,$3)', [digest(token), admin.id, now + adminSessionSeconds * 1000]);
+  return token;
+}
+
+export async function endAdminSession(token?: string) {
+  if (token?.length === 43) await accountRows('DELETE FROM bfit_member.admin_sessions WHERE digest = $1', [digest(token)]);
+}
+
+export async function findAdmin(token?: string): Promise<Admin | undefined> {
+  if (!token || token.length !== 43) return undefined;
+  const [row] = await accountRows<{ id: string; email: string; role: AdminRole }>(
+    `SELECT u.id, u.email, u.role FROM bfit_member.admin_users u JOIN bfit_member.admin_sessions s ON s.admin_id = u.id
+     WHERE s.digest = $1 AND s.expires > $2 AND u.status = 'active'`, [digest(token), Date.now()]);
+  return row;
+}
+
+export function adminFromRequest(request: NextRequest) {
+  return findAdmin(request.cookies.get(adminCookie)?.value);
+}
+
+export async function canAccessMember(admin: Admin, memberId: string) {
+  if (admin.role === 'owner') return (await accountRows('SELECT id FROM bfit_member.members WHERE id = $1', [memberId])).length > 0;
+  return (await accountRows('SELECT member_id FROM bfit_member.admin_assignments WHERE admin_id = $1 AND member_id = $2', [admin.id, memberId])).length > 0;
+}
+
+export async function assignedMembers(admin: Admin) {
+  if (admin.role === 'owner') return undefined;
+  return (await accountRows<{ member_id: string }>('SELECT member_id FROM bfit_member.admin_assignments WHERE admin_id = $1', [admin.id]))
+    .map(row => row.member_id);
+}
+
+export async function changeAdminPassword(admin: Admin, current: string, next: string) {
+  const [row] = await accountRows<{ salt: string; verifier: string }>('SELECT salt, verifier FROM bfit_member.admin_users WHERE id = $1', [admin.id]);
+  if (!row) return false;
+  const calculated = await derive(current, row.salt);
+  if (!timingSafeEqual(calculated, Buffer.from(row.verifier, 'hex'))) return false;
+  const salt = randomBytes(16).toString('hex');
+  const verifier = (await derive(next, salt)).toString('hex');
+  return accountTransaction(async query => {
+    await query('UPDATE bfit_member.admin_users SET salt = $1, verifier = $2 WHERE id = $3', [salt, verifier, admin.id]);
+    await query('DELETE FROM bfit_member.admin_sessions WHERE admin_id = $1', [admin.id]);
+    return true;
+  });
+}
+
+export async function listAdmins() {
+  const rows = await accountRows<{ id: string; email: string; role: AdminRole; status: string; created_at: number | string; members: number | string }>(
+    `SELECT u.id, u.email, u.role, u.status, u.created_at, (SELECT COUNT(*) FROM bfit_member.admin_assignments a WHERE a.admin_id = u.id) AS members
+     FROM bfit_member.admin_users u ORDER BY u.created_at`);
+  return rows.map(row => ({ ...row, created_at: Number(row.created_at), members: Number(row.members) }));
+}
+
+export async function setAdminStatus(id: string, status: 'active' | 'disabled') {
+  return accountTransaction(async query => {
+    const rows = await query(`UPDATE bfit_member.admin_users SET status = $1 WHERE id = $2 AND role = 'coach' RETURNING id`, [status, id]);
+    if (status === 'disabled') await query('DELETE FROM bfit_member.admin_sessions WHERE admin_id = $1', [id]);
+    return rows.length > 0;
+  });
+}
+
+export async function setAssignment(adminId: string, memberId: string, assigned: boolean) {
+  if (assigned) {
+    await accountRows('INSERT INTO bfit_member.admin_assignments (admin_id, member_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [adminId, memberId]);
+  } else {
+    await accountRows('DELETE FROM bfit_member.admin_assignments WHERE admin_id = $1 AND member_id = $2', [adminId, memberId]);
+  }
+}
+
+export async function memberAssignments(memberId: string) {
+  return (await accountRows<{ admin_id: string }>('SELECT admin_id FROM bfit_member.admin_assignments WHERE member_id = $1', [memberId])).map(row => row.admin_id);
+}
