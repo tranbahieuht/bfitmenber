@@ -2,11 +2,14 @@ import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import type { NextRequest } from 'next/server';
 import { accountRows, accountTransaction } from './account-storage';
 import { derive, digest, limit } from './accounts';
+import { parseIdentifier } from './identity';
 
 export const adminCookie = 'bfit_admin';
 export const adminSessionSeconds = 12 * 60 * 60;
 
 export type AdminRole = 'owner' | 'coach';
+// `owner` is the super_admin role: every member, coach management, deletion and BANA intervention.
+// `email` holds the admin's display identity: the username when one is set.
 export interface Admin { id: string; email: string; role: AdminRole }
 
 const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -72,14 +75,29 @@ export function provisioningUri(email: string, secret: string) {
   return `otpauth://totp/${encodeURIComponent(`BFit Admin:${email}`)}?secret=${secret}&issuer=${encodeURIComponent('BFit Admin')}&period=30&digits=6`;
 }
 
-export async function createAdmin(email: string, password: string, role: AdminRole) {
+export async function createAdmin(email: string, password: string, role: AdminRole, username?: string) {
   const id = randomUUID();
   const salt = randomBytes(16).toString('hex');
   const verifier = (await derive(password, salt)).toString('hex');
   const secret = base32(randomBytes(20));
-  const rows = await accountRows(`INSERT INTO bfit_member.admin_users (id, email, role, salt, verifier, mfa, created_at)
-    VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(email) DO NOTHING RETURNING id`, [id, email.toLowerCase(), role, salt, verifier, secret, Date.now()]);
-  return rows.length ? { id, secret, uri: provisioningUri(email.toLowerCase(), secret) } : undefined;
+  const label = username ?? email.toLowerCase();
+  const rows = await accountRows(`INSERT INTO bfit_member.admin_users (id, email, username, role, salt, verifier, mfa, created_at)
+    VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING RETURNING id`, [id, email.toLowerCase(), username ?? null, role, salt, verifier, secret, Date.now()]);
+  return rows.length ? { id, secret, uri: provisioningUri(label, secret) } : undefined;
+}
+
+// Replaces the password and the TOTP secret, and ends every session of that admin.
+// Used by the bootstrap script when the owner has lost access.
+export async function resetAdminCredentials(id: string, password: string) {
+  const salt = randomBytes(16).toString('hex');
+  const verifier = (await derive(password, salt)).toString('hex');
+  const secret = base32(randomBytes(20));
+  return accountTransaction(async query => {
+    const rows = await query<{ email: string; username: string | null }>(`UPDATE bfit_member.admin_users SET salt = $1, verifier = $2, mfa = $3, last_step = 0,
+      status = 'active' WHERE id = $4 RETURNING email, username`, [salt, verifier, secret, id]);
+    await query('DELETE FROM bfit_member.admin_sessions WHERE admin_id = $1', [id]);
+    return rows[0] ? { secret, uri: provisioningUri(rows[0].username ?? rows[0].email, secret) } : undefined;
+  });
 }
 
 export async function allowAdminAttempt(email: string) {
@@ -87,9 +105,11 @@ export async function allowAdminAttempt(email: string) {
   return await limit('admin-login:all', 60, interval) && await limit(`admin-login:${digest(email.toLowerCase())}`, 6, interval);
 }
 
+// `email` may be the admin's email or username.
 export async function verifyAdmin(email: string, password: string, code: string) {
   const [row] = await accountRows<{ id: string; email: string; role: AdminRole; salt: string; verifier: string; mfa: string; status: string }>(
-    'SELECT id, email, role, salt, verifier, mfa, status FROM bfit_member.admin_users WHERE email = $1', [email.toLowerCase()]);
+    `SELECT id, COALESCE(username, email) AS email, role, salt, verifier, mfa, status FROM bfit_member.admin_users WHERE ${parseIdentifier(email)?.kind === 'username' ? 'username' : 'email'} = $1`,
+    [email.trim().toLowerCase()]);
   const calculated = await derive(password, row?.salt ?? '0'.repeat(32));
   const expected = Buffer.from(row?.verifier ?? '00'.repeat(32), 'hex');
   if (!row || row.status !== 'active' || expected.length !== calculated.length || !timingSafeEqual(expected, calculated)) return undefined;
@@ -115,7 +135,7 @@ export async function endAdminSession(token?: string) {
 export async function findAdmin(token?: string): Promise<Admin | undefined> {
   if (!token || token.length !== 43) return undefined;
   const [row] = await accountRows<{ id: string; email: string; role: AdminRole }>(
-    `SELECT u.id, u.email, u.role FROM bfit_member.admin_users u JOIN bfit_member.admin_sessions s ON s.admin_id = u.id
+    `SELECT u.id, COALESCE(u.username, u.email) AS email, u.role FROM bfit_member.admin_users u JOIN bfit_member.admin_sessions s ON s.admin_id = u.id
      WHERE s.digest = $1 AND s.expires > $2 AND u.status = 'active'`, [digest(token), Date.now()]);
   return row;
 }
@@ -151,7 +171,7 @@ export async function changeAdminPassword(admin: Admin, current: string, next: s
 
 export async function listAdmins() {
   const rows = await accountRows<{ id: string; email: string; role: AdminRole; status: string; created_at: number | string; members: number | string }>(
-    `SELECT u.id, u.email, u.role, u.status, u.created_at, (SELECT COUNT(*) FROM bfit_member.admin_assignments a WHERE a.admin_id = u.id) AS members
+    `SELECT u.id, COALESCE(u.username, u.email) AS email, u.role, u.status, u.created_at, (SELECT COUNT(*) FROM bfit_member.admin_assignments a WHERE a.admin_id = u.id) AS members
      FROM bfit_member.admin_users u ORDER BY u.created_at`);
   return rows.map(row => ({ ...row, created_at: Number(row.created_at), members: Number(row.members) }));
 }

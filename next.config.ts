@@ -13,6 +13,8 @@ const nextConfig: NextConfig = {
   devIndicators: false,
   poweredByHeader: false,
   turbopack: { root: process.cwd() },
+  // The server applies missing PostgreSQL migrations on first use, so the SQL files ship with every function.
+  outputFileTracingIncludes: { '/*': ['./migrations/*.sql'] },
   headers() {
     return [
       { source: '/admin', headers: adminHeaders },

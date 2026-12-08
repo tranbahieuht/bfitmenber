@@ -146,9 +146,11 @@ const PATCHHandler = async (request: NextRequest, context: { params: Promise<{ i
     }
     case 'reset': {
       if (record.status === 'locked') return adminError('Hãy kích hoạt lại tài khoản trước.', 409);
-      if (!await sendPasswordReset(record.email)) return adminError('Gửi thư chưa được cấu hình trên máy chủ.', 503);
-      await logEvent({ memberId: id, actor: actor.email, source: 'ADMIN', event: 'member.reset', outcome: 'ok', summary: 'Gửi liên kết đặt lại mật khẩu tới email thành viên.' });
-      return NextResponse.json(await detail(record), { headers: adminHeaders });
+      const reset = await sendPasswordReset(record.email);
+      if (!reset) return adminError('Không tạo được liên kết đặt lại mật khẩu.', 409);
+      await logEvent({ memberId: id, actor: actor.email, source: 'ADMIN', event: 'member.reset', outcome: 'ok',
+        summary: reset.delivered ? 'Gửi liên kết đặt lại mật khẩu tới email thành viên.' : 'Tạo liên kết đặt lại mật khẩu dùng một lần để giao trực tiếp.' });
+      return NextResponse.json({ ...(await detail(record)), reset }, { headers: adminHeaders });
     }
     case 'deletion':
       await markDeletion(actor, id, action.requested);

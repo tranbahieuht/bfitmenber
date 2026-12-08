@@ -34,7 +34,7 @@ export function MemberDirectory({ initial, initialFilter }: { initial: MemberRow
   const visible = useMemo(() => {
     const text = query.trim().toLowerCase();
     return rows.filter(row => {
-      if (text && !`${row.summary.name} ${row.email}`.toLowerCase().includes(text)) return false;
+      if (text && !`${row.summary.name} ${row.email} ${row.username ?? ''}`.toLowerCase().includes(text)) return false;
       if (filter === 'attention') return row.summary.attention.length > 0;
       if (filter === 'supervised') return row.summary.supervised;
       if (filter === 'deletion') return Boolean(row.deletionRequestedAt);
@@ -46,16 +46,18 @@ export function MemberDirectory({ initial, initialFilter }: { initial: MemberRow
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     const email = String(form.get('email') ?? '').trim();
+    const username = String(form.get('username') ?? '').trim().toLowerCase();
+    if (!email && !username) { setError('Nhập email hoặc tên đăng nhập.'); return; }
     setBusy(true);
     setError('');
     const result = await adminCall<{ id: string; delivered: boolean; link?: string }>('/api/admin/members', 'POST', {
-      email, name: String(form.get('name') ?? '').trim(), goal: String(form.get('goal') ?? ''), occupation: String(form.get('occupation') ?? ''),
+      ...(email ? { email } : {}), ...(username ? { username } : {}), name: String(form.get('name') ?? '').trim(), goal: String(form.get('goal') ?? ''), occupation: String(form.get('occupation') ?? ''),
       limits: String(form.get('limits') ?? ''), heightCm: number(form.get('heightCm')), weightKg: number(form.get('weightKg')),
     });
     setBusy(false);
     if (result.error || !result.data) return setError(result.error ?? 'Chưa tạo được tài khoản.');
     const link = result.data.link?.startsWith('#') ? `${window.location.origin}/${result.data.link}` : result.data.link;
-    setCreated({ id: result.data.id, email, delivered: result.data.delivered, link });
+    setCreated({ id: result.data.id, email: username || email, delivered: result.data.delivered, link });
     setCreating(false);
     const list = await adminCall<{ members: MemberRow[] }>('/api/admin/members', 'GET');
     if (list.data) setRows(list.data.members);
@@ -76,7 +78,8 @@ export function MemberDirectory({ initial, initialFilter }: { initial: MemberRow
       </header>
       {creating && <form className={styles.form} onSubmit={create}>
         <div className={styles.fields}>
-          <label>Email<input name="email" type="email" required maxLength={254} /></label>
+          <label>Email (không bắt buộc nếu có tên đăng nhập)<input name="email" type="email" maxLength={254} /></label>
+          <label>Tên đăng nhập<input name="username" maxLength={32} pattern="[a-zA-Z0-9][a-zA-Z0-9._\-]{2,31}" autoCapitalize="none" spellCheck={false} /></label>
           <label>Tên hiển thị<input name="name" required maxLength={40} /></label>
           <label>Nghề nghiệp<input name="occupation" maxLength={220} /></label>
           <label>Mục tiêu<input name="goal" maxLength={220} /></label>
@@ -94,7 +97,7 @@ export function MemberDirectory({ initial, initialFilter }: { initial: MemberRow
       {created && <div className={styles.secret} role="status">
         <strong>Đã tạo tài khoản {created.email}.</strong>
         {created.delivered ? <span>Lời mời kích hoạt đã được gửi tới email thành viên.</span> : created.link ? <>
-          <span>Máy chủ chưa cấu hình gửi thư. Liên kết kích hoạt chỉ hiển thị một lần — hãy gửi riêng cho thành viên:</span>
+          <span>Không gửi thư được cho tài khoản này. Liên kết kích hoạt chỉ hiển thị một lần — hãy gửi riêng cho thành viên:</span>
           <code>{created.link}</code>
         </> : <span>Chưa tạo được liên kết kích hoạt. Hãy mở hồ sơ và gửi lại lời mời.</span>}
         <Link href={`/admin/members/${created.id}`}>Mở hồ sơ thành viên</Link>
@@ -105,7 +108,8 @@ export function MemberDirectory({ initial, initialFilter }: { initial: MemberRow
       {visible.length ? <div className={styles.scroll}><table className={styles.table}>
         <thead><tr><th>Thành viên</th><th>Trạng thái</th><th>Cân nặng</th><th>Cập nhật tuần</th><th>Chế độ</th><th>Hoạt động gần nhất</th><th>Lưu ý</th></tr></thead>
         <tbody>{visible.map(row => <tr key={row.id}>
-          <td><Link href={`/admin/members/${row.id}`}>{row.summary.name || 'Chưa đặt tên'}</Link><br /><small className={styles.muted}>{row.email}</small></td>
+          <td><Link href={`/admin/members/${row.id}`}>{row.summary.name || 'Chưa đặt tên'}</Link><br /><small className={styles.muted}>{row.username ? `@${row.username}` : row.email}</small>
+            {row.testAccount && <> <span className={styles.badge} data-tone="warn">Thử nghiệm</span></>}</td>
           <td><span className={styles.badge} data-tone={statusTone[row.status]}>{statusLabels[row.status]}</span>
             {row.deletionRequestedAt && <><br /><span className={styles.badge} data-tone="bad">Yêu cầu xóa</span></>}</td>
           <td>{row.summary.currentKg !== undefined ? `${row.summary.currentKg} kg` : '—'}</td>

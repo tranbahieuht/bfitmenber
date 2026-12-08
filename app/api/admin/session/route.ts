@@ -8,16 +8,16 @@ import { readJson, withAccountStorage } from '../../../../lib/server/http';
 
 export const runtime = 'nodejs';
 const schema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('login'), email: z.email().max(254), password: z.string().min(1).max(128), code: z.string().regex(/^\d{6}$/) }),
+  z.object({ action: z.literal('login'), email: z.string().trim().min(1).max(254), password: z.string().min(1).max(128), code: z.string().regex(/^\d{6}$/) }),
   z.object({ action: z.literal('logout') }),
-  z.object({ action: z.literal('password'), current: z.string().min(1).max(128), next: z.string().min(14).max(128) }),
+  z.object({ action: z.literal('password'), current: z.string().min(1).max(128), next: z.string().min(12).max(128) }),
 ]);
 
 const POSTHandler = async (request: NextRequest) => {
   if (!authorizedOrigin(request)) return adminError('Không thể xác minh nguồn yêu cầu.', 403);
   const body = await readJson(request, 2048);
   const input = schema.safeParse(body.value);
-  if (body.tooLarge || !input.success) return adminError('Kiểm tra email, mật khẩu và mã xác thực 6 số.', 400);
+  if (body.tooLarge || !input.success) return adminError('Kiểm tra tên đăng nhập hoặc email, mật khẩu và mã xác thực 6 số.', 400);
   const cookie = { httpOnly: true, sameSite: 'strict' as const, secure: (process.env.BFIT_APP_ORIGIN || request.nextUrl.origin).startsWith('https:'), path: '/' };
   const response = NextResponse.json({ ok: true }, { headers: adminHeaders });
   const token = request.cookies.get(adminCookie)?.value;

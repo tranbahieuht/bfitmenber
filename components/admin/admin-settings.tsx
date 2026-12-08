@@ -50,8 +50,8 @@ export function AdminSettings({ role, admins: initial }: { role: 'owner' | 'coac
     <form className={`glass-surface ${styles.panel} ${styles.form}`} onSubmit={changePassword}>
       <h2>Đổi mật khẩu quản trị</h2>
       <label>Mật khẩu hiện tại<input name="current" type="password" required autoComplete="current-password" maxLength={128} /></label>
-      <label>Mật khẩu mới (tối thiểu 14 ký tự)<input name="next" type="password" required minLength={14} maxLength={128} autoComplete="new-password" /></label>
-      <label>Nhập lại mật khẩu mới<input name="confirm" type="password" required minLength={14} maxLength={128} autoComplete="new-password" /></label>
+      <label>Mật khẩu mới (tối thiểu 12 ký tự)<input name="next" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
+      <label>Nhập lại mật khẩu mới<input name="confirm" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
       <p className={styles.muted}>Sau khi đổi, mọi phiên quản trị của bạn kết thúc. Xác thực hai bước (TOTP) luôn bắt buộc.</p>
       <div className={styles.actions}><GlassButton type="submit" className="button-bright" disabled={busy}>Đổi mật khẩu</GlassButton></div>
     </form>
@@ -83,7 +83,7 @@ export function AdminSettings({ role, admins: initial }: { role: 'owner' | 'coac
         <h2>Tài khoản quản trị</h2>
         <div className={styles.scroll}><table className={styles.table}>
           <thead><tr><th>Email</th><th>Vai trò</th><th>Thành viên phụ trách</th><th>Tạo lúc</th><th /></tr></thead>
-          <tbody>{admins.map(row => <tr key={row.id}><td>{row.email}</td><td>{row.role === 'owner' ? 'Quản trị viên chính' : 'Người phụ trách'}</td>
+          <tbody>{admins.map(row => <tr key={row.id}><td>{row.email}</td><td>{row.role === 'owner' ? 'Super admin' : 'Người phụ trách'}</td>
             <td>{row.role === 'owner' ? 'Tất cả' : row.members}</td><td>{formatTime(row.created_at)}</td>
             <td>{row.role === 'coach' && <GlassButton onClick={() => toggle(row)}>{row.status === 'active' ? 'Tắt' : 'Bật lại'}</GlassButton>}</td></tr>)}</tbody>
         </table></div>

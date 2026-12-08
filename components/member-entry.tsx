@@ -50,7 +50,7 @@ export function MemberEntry({ account, resetToken }: { account: MemberAccount | 
       }
       const next = await refreshAccount(true);
       if (!next) { setError('Chưa tải được phiên. Hãy thử đăng nhập lại.'); return; }
-      navigateMember(next && !next.state.profile ? 'bat-dau' : 'hom-nay');
+      navigateMember(next && !Object.keys(next.state.weeks ?? {}).length ? 'bat-dau' : 'hom-nay');
     } catch {
       setError('Chưa kết nối được với máy chủ. Hãy thử lại.');
     } finally {
@@ -74,7 +74,7 @@ export function MemberEntry({ account, resetToken }: { account: MemberAccount | 
           <>
             <p>{account.email}</p>
             <div className="entry-actions">
-              <a className="glass-button" href={account.state.profile ? '#hom-nay' : '#bat-dau'}>Tiếp tục</a>
+              <a className="glass-button" href={Object.keys(account.state.weeks ?? {}).length ? '#hom-nay' : '#bat-dau'}>Tiếp tục</a>
               <GlassButton onClick={() => void submit()} disabled={busy}>{busy ? 'Đang đăng xuất…' : 'Đăng xuất'}</GlassButton>
             </div>
           </>
@@ -82,7 +82,9 @@ export function MemberEntry({ account, resetToken }: { account: MemberAccount | 
           <>
             <form className="settings-form entry-form" onSubmit={submit} key={`${register}:${forgot}`}>
               {register && <label>Tên hiển thị<input name="name" autoComplete="name" maxLength={40} required /></label>}
-              <label>Email<input name="email" type="email" autoComplete="email" maxLength={254} required /></label>
+              {register || forgot
+                ? <label>Email<input name="email" type="email" autoComplete="email" maxLength={254} required /></label>
+                : <label>Tên đăng nhập hoặc email<input name="email" autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={254} required /></label>}
               {!forgot && <label>Mật khẩu<input name="password" type="password" autoComplete={register ? 'new-password' : 'current-password'} minLength={register ? 12 : 1} maxLength={128} required />
                 {register && <small>Ít nhất 12 ký tự.</small>}
               </label>}

@@ -32,7 +32,7 @@ export function AdminShell({ email, role, children }: { email: string; role: str
         })}
       </nav>
       <div className={styles.me}>
-        <strong title={email}>{email}</strong><span>{role === 'owner' ? 'Quản trị viên chính' : 'Người phụ trách'}</span>
+        <strong title={email}>{email}</strong><span>{role === 'owner' ? 'Super admin' : 'Người phụ trách'}</span>
         <GlassButton disabled={busy} onClick={async () => {
           setBusy(true);
           await adminCall('/api/admin/session', 'POST', { action: 'logout' });
