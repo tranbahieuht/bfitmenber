@@ -1,5 +1,5 @@
 import { ChevronDown } from 'lucide-react';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { taskKinds, type LifeTask } from '../lib/life-data';
 import { lifeCommand } from '../lib/member-store';
 import { clock, minutesOf } from '../lib/plan';
@@ -14,14 +14,30 @@ const weekdays = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 const numeric = (data: FormData, key: string) => data.get(key) === '' ? undefined : Number(data.get(key));
 const time = (data: FormData, key: string) => minutesOf(String(data.get(key) ?? ''));
 
-export function TimeLifeTasks({ tasks, day, revision }: { tasks: LifeTask[]; day: string; revision: number }) {
+export function TimeLifeTasks({ tasks, day, revision, autoPreview }: { tasks: LifeTask[]; day: string; revision: number; autoPreview?: boolean }) {
   const [editing, setEditing] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
   const [preview, setPreview] = useState<{ plan: TimeLifePlan; revision: number; planKey: string }>();
+  const [checkingPreview, setCheckingPreview] = useState(Boolean(autoPreview));
   const attempt = useRef<{ signature: string; id: string }>(undefined);
   const current = tasks.find(task => task.id === editing);
   const relevant = tasks.filter(task => taskOccurs(task, day));
+
+  useEffect(() => {
+    if (!autoPreview) return;
+    let active = true;
+    void lifeCommand({ type: 'tasks.preview', day }).then(result => {
+      if (!active) return;
+      setCheckingPreview(false);
+      if (result?.plan && result.planKey && result.account) {
+        setPreview({ plan: result.plan, planKey: result.planKey, revision: result.account.revision });
+      } else {
+        setStatus(result?.issue ?? 'Chưa tạo được lịch đề xuất. Hãy thử lại.');
+      }
+    });
+    return () => { active = false; };
+  }, [autoPreview, day]);
 
   async function execute(action: Parameters<typeof lifeCommand>[0]) {
     const signature = JSON.stringify(action);
@@ -60,7 +76,7 @@ export function TimeLifeTasks({ tasks, day, revision }: { tasks: LifeTask[]; day
     }
   }
 
-  return <LifePanel title="Việc linh hoạt và định kỳ">
+  return <LifePanel title="Việc linh hoạt và định kỳ" initialOpen={autoPreview || undefined}>
     <form className={styles.form} onSubmit={add} key={editing ?? day}>
       <div className={styles.fields}>
         <label>Tên việc<input name="title" required maxLength={80} defaultValue={current?.title} /></label>
@@ -111,10 +127,11 @@ export function TimeLifeTasks({ tasks, day, revision }: { tasks: LifeTask[]; day
           }
         }}>Xóa</GlassButton></div>
     </li>)}</ul>}
-    {relevant.length > 0 && <div className={styles.actions}><GlassButton disabled={busy} onClick={async () => {
+    {relevant.length > 0 && <div className={styles.actions}><GlassButton disabled={busy || checkingPreview} onClick={async () => {
       const result = await execute({ type: 'tasks.preview', day });
       if (result?.plan && result.planKey) setPreview({ plan: result.plan, planKey: result.planKey, revision: result.account?.revision ?? revision });
     }}>Xem trước lịch ngày này</GlassButton></div>}
+    {checkingPreview && <p className={styles.status} role="status">BANA đang xếp công việc cùng lịch ăn, tập và nghỉ.</p>}
     {preview && <div className={styles.summary}>
       <strong>{preview.plan.status === 'infeasible' ? 'Lịch chưa khả thi' : preview.plan.changes.length ? 'Lịch đề xuất' : 'Không có mục mới cần xếp'}</strong>
       <ul>{[...preview.plan.changes].sort((a, b) => a.after.start - b.after.start).map(({ after }) =>

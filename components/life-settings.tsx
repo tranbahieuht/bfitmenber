@@ -54,8 +54,8 @@ const kinds = { movement: 'Vận động', nutrition: 'Dinh dưỡng', recovery:
 const noticeLabels = { workload: 'Công việc và bữa ăn', recovery: 'Nghỉ và phục hồi', movement: 'Khoảng nghỉ trong lịch',
   schedule: 'Lịch thay đổi', weekly: 'Chương trình tuần' };
 
-export function LifePanel({ title, children }: { title: string; children: ReactNode }) {
-  return <details className={`glass-surface ${styles.panel}`}><summary>{title}<ChevronDown size={16} aria-hidden="true" /></summary>
+export function LifePanel({ title, children, initialOpen }: { title: string; children: ReactNode; initialOpen?: boolean }) {
+  return <details className={`glass-surface ${styles.panel}`} open={initialOpen}><summary>{title}<ChevronDown size={16} aria-hidden="true" /></summary>
     <div className={styles.panelContent}>{children}</div>
   </details>;
 }

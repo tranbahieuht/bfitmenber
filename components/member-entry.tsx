@@ -57,7 +57,6 @@ export function MemberEntry({ account }: { account: MemberAccount | null | undef
             </form>
             <div className="entry-actions">
               <GlassButton disabled={busy} onClick={() => { setRegister(!register); setError(''); }}>{register ? 'Đã có tài khoản' : 'Tạo tài khoản mới'}</GlassButton>
-              <a href="#hom-nay">Dùng lịch mẫu</a>
             </div>
           </>
         )}

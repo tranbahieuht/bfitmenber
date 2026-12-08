@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import test from 'node:test';
 import { decideSchedule, reverseSchedule } from '../lib/member-actions';
 import { dailyProgramBaseline, initialMember, planFor, type MemberState } from '../lib/member-data';
-import { blankProfile, buildProgram } from '../lib/onboarding';
+import { blankProfile, buildProgram, profileIssue } from '../lib/onboarding';
 import { localDay, localMinute, overlaps, shiftDay, type Activity } from '../lib/plan';
 import { periodProgress, programDay, programPeriods } from '../lib/program';
 import { readBanaStream } from '../lib/bana-stream';
@@ -127,6 +127,61 @@ test('the bounded planner fits travel, dependencies, splits and deadlines withou
   assert.equal(split.reduce((value, item) => value + item.duration, 0), 60);
   assert(changes.every((item, i) => !changes.slice(i + 1).some(next => overlaps(item, next))));
   assert.deepEqual(optimizeTasks(state, today, today, 540), result);
+});
+
+test('batch scheduling moves the meal, reserves travel, adds a break and keeps sleep and undo intact', () => {
+  const midday = task({ title: 'Khách hàng', start: 715, duration: 15, travel: 5, priority: 'high' });
+  const evening = task({ title: 'Chuẩn bị báo cáo', start: 1200, duration: 75 });
+  const state = { ...member(), life: { tasks: [midday, evening], profile: { relaxation: 'music' as const } } };
+  const original = planFor(state, today);
+  const preview = runLifeAction(state, { type: 'tasks.preview', day: today }, clock, randomUUID());
+  assert('state' in preview && preview.planKey);
+  assert.equal(preview.plan?.status, 'feasible');
+  const saved = runLifeAction(state, { type: 'tasks.apply', day: today, expectedRevision: 0, expectedPlan: preview.planKey }, clock, randomUUID());
+  assert('state' in saved);
+  const plan = planFor(saved.state, today);
+  assert.equal(plan.activities.find(item => item.id === 'meal-lunch')?.start, 730);
+  assert.equal(plan.activities.find(item => item.title === 'Khách hàng')?.start, 715);
+  assert.equal(plan.activities.find(item => item.title === 'Di chuyển')?.start, 710);
+  assert.equal(plan.activities.find(item => item.id === 'care-1275')?.title, 'Nghe một bài nhạc bạn thích');
+  assert.deepEqual(plan.activities.find(item => item.id === 'night-rest'), original.activities.find(item => item.id === 'night-rest'));
+  assert(plan.activities.every((item, index) => !plan.activities.slice(index + 1).some(other => overlaps(item, other))));
+  const period = programPeriods(saved.state, today)[0];
+  assert.equal(programDay(saved.state, period, today, today).groups.find(group => group.id === 'wellbeing')?.title, 'Nghe một bài nhạc bạn thích');
+  assert.deepEqual(planFor(reverseSchedule(saved.state, today, today).state, today), original);
+});
+
+test('rescheduling an existing job through BANA keeps the same event and protects the sleep target', async () => {
+  assert.match(profileIssue({ ...profile, sleepStart: '00:00', sleepEnd: '06:00' })!, /7 giờ/);
+  assert.match(profileIssue({ ...profile, sleepStart: '00:00', sleepEnd: '07:30' }, 16)!, /8 giờ/);
+  const added = saveWorkBlock(member(), today, today, 540, { title: 'Cuộc họp khách hàng', start: 840, end: 870, kind: 'meeting' }, at);
+  assert(!('error' in added));
+  const context = { member: added.state, day: today, today, minute: 540 };
+  const reply = (message: string) => replyToMember({ ...context, message }, [], new AbortController().signal);
+  const unsafe = await reply('Dời cuộc họp sang 22h');
+  assert.equal(unsafe.proposal, undefined);
+  const changed = await reply('Dời cuộc họp sang 12h');
+  assert(changed.proposal);
+  const result = decideSchedule(added.state, changed.proposal, true, today, at);
+  assert.equal(result.decision, 'applied');
+  const events = planFor(result.state, today).activities.filter(item => item.title === 'Cuộc họp khách hàng');
+  assert.equal(events.length, 1);
+  assert.equal(events[0].id, planFor(added.state, today).activities.find(item => item.title === events[0].title)?.id);
+  assert.equal(events[0].start, 720);
+});
+
+test('an approved schedule can establish the next programme from the confirmed profile', () => {
+  const day = shiftDay(today, 7);
+  const state = { ...member(), life: { tasks: [task({ day, start: 715, duration: 15 })] } };
+  const preview = runLifeAction(state, { type: 'tasks.preview', day }, clock, randomUUID());
+  assert('state' in preview && preview.planKey);
+  assert.equal(preview.state, state);
+  assert.equal(state.weeks?.[day], undefined);
+  const saved = runLifeAction(state, { type: 'tasks.apply', day, expectedRevision: 0, expectedPlan: preview.planKey }, clock, randomUUID());
+  assert('state' in saved);
+  assert(saved.state.weeks?.[day]);
+  assert.equal(planFor(saved.state, day).activities.find(item => item.id === 'meal-lunch')?.start, 730);
+  assert.equal(planFor(saved.state, day).activities.find(item => item.id === 'night-rest')?.duration, 540);
 });
 
 test('preview cannot be applied after the time window changes and overload preserves the original day', () => {

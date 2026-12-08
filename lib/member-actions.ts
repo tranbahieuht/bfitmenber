@@ -1,7 +1,7 @@
 import { applyProposal, sameActivity, type ScheduleProposal } from './bana';
 import { autonomyOf, planFor, type MemberState } from './member-data';
 import { ordered, overlaps, isProtected, protectedSlots, type DayPlan } from './plan';
-import { nextDayRestCarry } from './onboarding';
+import { nextDayRestCarry, stageProgramForDay } from './onboarding';
 import { unavailableSlots } from './timelife';
 
 export function allowsAutomaticChange(member: MemberState, draft: ScheduleProposal) {
@@ -24,7 +24,7 @@ export function recordSchedule(member: MemberState, draft: ScheduleProposal, pla
   };
 }
 
-function validateSchedule(member: MemberState, draft: ScheduleProposal, today: string) {
+export function validateSchedule(member: MemberState, draft: ScheduleProposal, today: string) {
   const plan = planFor(member, draft.day, today);
   const carry = unavailableSlots(member, draft.day, today);
   const frames = draft.workFrames;
@@ -40,9 +40,12 @@ function validateSchedule(member: MemberState, draft: ScheduleProposal, today: s
 
 export function decideSchedule(member: MemberState, draft: ScheduleProposal, accept: boolean, today: string, now: number, elapsed = false): { state: MemberState; decision: ProposalDecision } {
   if (member.decisions[draft.id]) return { state: member, decision: 'duplicate' };
-  const plan = accept && !elapsed && draft.day >= today ? validateSchedule(member, draft, today) : undefined;
+  const mayApply = accept && !elapsed && draft.day >= today;
+  const work = draft.changes.some(change => change.after.origin === 'member' && !change.after.category);
+  const scheduledMember = mayApply && work ? stageProgramForDay(member, draft.day, today, now) : member;
+  const plan = mayApply ? validateSchedule(scheduledMember, draft, today) : undefined;
   const decision = !accept ? 'dismissed' : plan ? 'applied' : 'stale';
-  return { decision, state: plan ? recordSchedule(member, draft, plan, now)
+  return { decision, state: plan ? recordSchedule(scheduledMember, draft, plan, now)
     : { ...member, decisions: { ...member.decisions, [draft.id]: decision } } };
 }
 

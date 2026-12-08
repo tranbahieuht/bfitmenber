@@ -72,7 +72,7 @@ export function fixedSlots(value: string) {
   return slots;
 }
 
-export function profileIssue(profile: MemberProfile) {
+export function profileIssue(profile: MemberProfile, age?: number) {
   if (profile.hydrationMl !== undefined && (!Number.isInteger(profile.hydrationMl) || profile.hydrationMl < 1 || profile.hydrationMl > 10000)) {
     return 'Nhập mục tiêu nước theo ml, hoặc để trống.';
   }
@@ -81,6 +81,10 @@ export function profileIssue(profile: MemberProfile) {
   if ((profile.workStart || profile.workEnd) && (!works || works[0] >= works[1])) return 'Nhập hai mốc giờ làm việc theo thứ tự hoặc để trống.';
   if (profile.rhythm === 'fixed' && (!works || !profile.workDays?.length)) return 'Chọn ngày làm việc và khung giờ cố định.';
   if ((profile.sleepStart || profile.sleepEnd) && !sleep) return 'Nhập hai mốc giờ ngủ khác nhau hoặc để trống.';
+  const minimumSleep = age !== undefined && age < 18 ? 8 : 7;
+  if (sleep && (sleep[1] - sleep[0] + 1440) % 1440 < minimumSleep * 60) {
+    return `Chọn một khung dành ít nhất ${minimumSleep} giờ cho mục tiêu ngủ. Bạn vẫn có thể ghi thời lượng ngủ thực tế khi check-in.`;
+  }
   const fixed = fixedSlots(profile.fixed);
   if (!fixed) return 'Nhập mỗi lịch cố định trên một dòng, ví dụ 16:00–17:00 Đón con. Các mục cần có giờ khác nhau.';
   if (sleep && fixed.some(item => protectedSlots(sleep).some(block => overlaps(item, block)))) return 'Lịch cố định đang trùng giờ ngủ. Hãy xác nhận lại khung giờ.';
@@ -94,6 +98,21 @@ export function nextProgramStart(member: MemberState, today: string) {
 
 export function hasUpcomingProgram(member: MemberState, today: string) {
   return Object.keys(member.weeks ?? {}).some(start => start > today);
+}
+
+export function attachProgram(member: MemberState, profile: MemberProfile, start: string, today: string, at: number, review?: WeeklyReview) {
+  const { days, overview } = buildProgram(member, profile, start, review, today);
+  return {
+    ...member,
+    weeks: { ...member.weeks, [start]: { start, createdAt: at, days, overview, review } },
+    days: Object.fromEntries(Object.entries(member.days).map(([date, plan]) => [date, days[date] ?? plan])),
+  };
+}
+
+export function stageProgramForDay(member: MemberState, day: string, today: string, at: number) {
+  if (!member.profile || day < today || programBaseline(member, day) || hasUpcomingProgram(member, today)) return member;
+  const start = nextProgramStart(member, today);
+  return day >= start && mondayOf(day) === mondayOf(start) ? attachProgram(member, member.profile, start, today, at) : member;
 }
 
 function morningRest(time?: readonly [number, number]) {
@@ -297,7 +316,7 @@ export function nextDayRestCarry(member: MemberState, day: string) {
     ...item, title: isSleep(item) ? `Giờ ngủ đến ${clock(item.start + item.duration)}` : item.title,
     start: 0, duration: item.start + item.duration - 1440,
   })) ?? [];
-  if (plan?.activities.some(isSleep) || member.sample !== false) return carry;
+  if (plan?.activities.some(isSleep)) return carry;
   const current = member.days[day] ?? Object.values(member.weeks ?? {}).find(week => week.days[day])?.days[day];
   const sleep = current?.activities.find(isSleep);
   const hours = sleep ? [sleep.start, (sleep.start + sleep.duration) % 1440] as const

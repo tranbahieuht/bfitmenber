@@ -1,5 +1,6 @@
 import { ArrowLeft, ArrowRight, Check, Sparkle } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import { foodLabels, foodRestrictions, type FoodRestriction, type LifeProfile } from '../lib/life-data';
 import type { MemberProfile, MemberState } from '../lib/member-data';
 import { navigateMember } from '../lib/member-store';
 import { blankProfile, buildProgram, nextProgramStart, profileIssue } from '../lib/onboarding';
@@ -36,22 +37,25 @@ export function WeekPreview({ candidate }: { candidate: ReturnType<typeof buildP
 
 export function MemberOnboarding({ member, today, revision, onConfirm }: {
   member: MemberState; today: string; revision: number;
-  onConfirm: (profile: MemberProfile, start?: string, revision?: number) => Promise<boolean>;
+  onConfirm: (profile: MemberProfile, start?: string, revision?: number, lifeProfile?: LifeProfile) => Promise<boolean>;
 }) {
   const [step, setStep] = useState(0);
   const [profile, setProfile] = useState<MemberProfile>({ ...blankProfile, ...member.profile });
+  const [lifeProfile, setLifeProfile] = useState<LifeProfile>(member.life?.profile ?? {});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [previewRevision, setPreviewRevision] = useState(revision);
   const existing = Boolean(Object.keys(member.weeks ?? {}).length);
   const start = nextProgramStart(member, today);
   const preview = step === questions.length;
-  const candidate = preview && !existing && today ? buildProgram(member, profile, start, undefined, today) : undefined;
+  const candidate = preview && !existing && today
+    ? buildProgram({ ...member, life: { ...member.life, profile: lifeProfile } }, profile, start, undefined, today)
+    : undefined;
 
   function move(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
-    const fields = Object.fromEntries([...data].filter(([key]) => key !== 'weekday'));
+    const fields = Object.fromEntries([...data].filter(([key]) => key !== 'weekday' && !key.startsWith('life.')));
     const next = { ...profile, ...fields };
     if (step === 1) next.workDays = data.getAll('weekday').map(Number);
     if (step === 2) next.hydrationMl = fields.hydrationMl ? Number(fields.hydrationMl) : undefined;
@@ -60,10 +64,27 @@ export function MemberOnboarding({ member, today, revision, onConfirm }: {
       next.shareAiContext = data.has('shareAiContext');
     }
     if (step >= 1) {
-      const issue = profileIssue(next);
+      const issue = profileIssue(next, Number(data.get('life.age')) || lifeProfile.age);
       if (issue) { setError(issue); return; }
     }
     setProfile(next);
+    if (step === 3) {
+      const number = (key: string) => {
+        const value = data.get(`life.${key}`);
+        return value ? Number(value) : undefined;
+      };
+      setLifeProfile({
+        ...lifeProfile,
+        age: number('age'), heightCm: number('heightCm'), weightKg: number('weightKg'),
+        exerciseMinutes: number('exerciseMinutes'), commuteMinutes: number('commuteMinutes'),
+        experience: (data.get('life.experience') || undefined) as LifeProfile['experience'],
+        equipment: (data.get('life.equipment') || undefined) as LifeProfile['equipment'],
+        relaxation: (data.get('life.relaxation') || undefined) as LifeProfile['relaxation'],
+        movementPreference: (data.get('life.movementPreference') || undefined) as LifeProfile['movementPreference'],
+        otherFoodLimits: String(data.get('life.otherFoodLimits') ?? '').trim() || undefined,
+        allergies: data.getAll('life.allergies') as FoodRestriction[],
+      });
+    }
     setError('');
     setPreviewRevision(revision);
     setStep(step + 1);
@@ -72,7 +93,7 @@ export function MemberOnboarding({ member, today, revision, onConfirm }: {
   async function confirm() {
     setBusy(true);
     setError('');
-    if (await onConfirm(profile, candidate ? start : undefined, previewRevision)) navigateMember(candidate ? 'suc-khoe' : 'hom-nay');
+    if (await onConfirm(profile, candidate ? start : undefined, previewRevision, lifeProfile)) navigateMember(candidate ? 'suc-khoe' : 'hom-nay');
     else setError('Chưa lưu được. Hãy kiểm tra thông báo và duyệt lại kế hoạch.');
     setBusy(false);
   }
@@ -137,6 +158,35 @@ export function MemberOnboarding({ member, today, revision, onConfirm }: {
                 <option value="none">Không dùng dụng cụ</option><option value="chair">Có ghế chắc chắn</option>
               </select></label>
               <label>Khó khăn hoặc giới hạn muốn BANA lưu ý (tùy chọn)<input name="limits" maxLength={220} defaultValue={profile.limits} /></label>
+              <details className="week-preview">
+                <summary>Thông tin cá nhân hóa thêm</summary>
+                <div className="program-fields">
+                  <label>Tuổi<input name="life.age" type="number" min={13} max={120} defaultValue={lifeProfile.age} /></label>
+                  <label>Chiều cao (cm)<input name="life.heightCm" type="number" min={100} max={250} step="0.1" defaultValue={lifeProfile.heightCm} /></label>
+                  <label>Cân nặng (kg)<input name="life.weightKg" type="number" min={25} max={350} step="0.1" defaultValue={lifeProfile.weightKg} /></label>
+                  <label>Phút di chuyển một chiều<input name="life.commuteMinutes" type="number" min={0} max={360} defaultValue={lifeProfile.commuteMinutes} /></label>
+                  <label>Phút có thể tập mỗi buổi<input name="life.exerciseMinutes" type="number" min={3} max={90} defaultValue={lifeProfile.exerciseMinutes} /></label>
+                  <label>Kinh nghiệm tập<select name="life.experience" defaultValue={lifeProfile.experience ?? ''}>
+                    <option value="">Chưa chọn</option><option value="starting">Mới bắt đầu</option><option value="regular">Tập đều</option><option value="experienced">Có kinh nghiệm</option>
+                  </select></label>
+                  <label>Dụng cụ tập<select name="life.equipment" defaultValue={lifeProfile.equipment ?? ''}>
+                    <option value="">Chưa chọn</option><option value="none">Không dụng cụ</option><option value="home-weights">Tạ tại nhà</option><option value="gym">Phòng tập</option>
+                  </select></label>
+                  <label>Giờ thuận tiện để tập<select name="life.movementPreference" defaultValue={lifeProfile.movementPreference ?? ''}>
+                    <option value="">Chưa chọn</option><option value="morning">Buổi sáng</option><option value="afternoon">Buổi chiều</option><option value="evening">Buổi tối</option><option value="any">Linh hoạt</option>
+                  </select></label>
+                  <label>Cách nghỉ bạn thích<select name="life.relaxation" defaultValue={lifeProfile.relaxation ?? ''}>
+                    <option value="">Chưa chọn</option><option value="walk">Đi dạo</option><option value="music">Nghe nhạc</option><option value="journal">Viết vài dòng</option><option value="breath">Thở chậm</option><option value="social">Kết nối với người thân</option><option value="screen-break">Rời màn hình</option>
+                  </select></label>
+                  <label>Thực phẩm cần tránh<input name="life.otherFoodLimits" maxLength={220} defaultValue={lifeProfile.otherFoodLimits} /></label>
+                </div>
+                <fieldset className="program-weekdays"><legend>Dị ứng thực phẩm</legend>
+                  {foodRestrictions.map(food => <label key={food}>
+                    <input name="life.allergies" type="checkbox" value={food} defaultChecked={lifeProfile.allergies?.includes(food)} />
+                    {foodLabels[food]}
+                  </label>)}
+                </fieldset>
+              </details>
               <label className="program-consent"><input type="checkbox" name="shareAiContext" defaultChecked={profile.shareAiContext} />
                 Cho phép gửi tin nhắn, ngữ cảnh gần đây và dữ liệu lịch tối thiểu cho dịch vụ AI khi được kết nối.
               </label>

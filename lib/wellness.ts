@@ -1,6 +1,6 @@
 import { type FoodRestriction, type LifeProfile } from './life-data';
 import { type MemberState } from './member-data';
-import { clock, shiftDay } from './plan';
+import { clock, isWorkActivity, ordered, overlaps, shiftDay, type Activity } from './plan';
 
 const meals: { name: string; ingredients: FoodRestriction[]; plant: boolean; minutes: number; budget: number; source: 'prepare' | 'buy' }[] = [
   { name: 'Cơm đậu xanh và rau luộc', ingredients: [], plant: true, minutes: 20, budget: 35000, source: 'prepare' },
@@ -107,4 +107,30 @@ export function relaxationSuggestion(profile: LifeProfile | undefined, slot?: re
     what === 'breath' ? ['Thở tự nhiên, chậm và thoải mái', 5] :
     ['Tạm rời màn hình và thả lỏng', 5];
   return { title, minutes, label: slot ? `${clock(slot[0])} · ${minutes} phút` : `${minutes} phút` };
+}
+
+export function plannedBreaks(member: MemberState, day: string, activities: Activity[], reserved: Activity[], earliest: number) {
+  const rest = recoveryStatus(member, day);
+  const profile = member.life?.profile;
+  const current = ordered(activities.filter(item => !item.skipped));
+  const open = ordered([...current, ...reserved.filter(item => !item.skipped)]);
+  const breaks: Activity[] = [];
+  const limit = Math.max(0, 2 - current.filter(item => item.id.startsWith('care-')).length);
+  for (const job of current) {
+    const start = job.start + job.duration;
+    if (breaks.length >= limit) break;
+    if (job.origin !== 'member' || !isWorkActivity(job) || job.duration < 60 || start < earliest || start > 1435) continue;
+    const next = open.find(item => item.start >= start);
+    const end = Math.min(next?.start ?? 1440, start + 15);
+    if (end - start < 3 || open.some(item => overlaps(item, { start, duration: end - start }))) continue;
+    const avoidWalking = rest === 'rest' || profile?.movementLimits?.trim() || member.profile?.limits.trim();
+    const suggestion = relaxationSuggestion(avoidWalking && profile?.relaxation === 'walk'
+      ? { ...profile, relaxation: 'screen-break' } : profile, [start, end]);
+    const recovery = rest === 'rest' || rest === 'lighter';
+    breaks.push({
+      id: `care-${start}`, title: suggestion.title, start, duration: suggestion.minutes, completed: false,
+      category: recovery ? 'recovery' : 'wellbeing', icon: recovery ? 'moon' : 'event',
+    });
+  }
+  return breaks;
 }

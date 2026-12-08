@@ -1,10 +1,10 @@
 import { placeFlexible, plain, proposal, requestedTiming, type BanaResponse } from './bana';
 import { dailyProgramBaseline, planFor, type MemberState } from './member-data';
-import { nextDayRestCarry, programContent } from './onboarding';
+import { nextDayRestCarry, programContent, stageProgramForDay } from './onboarding';
 import { clock, formatDay, formatDuration, isPending, isProtected, isSleep, mondayOf, ordered, overlaps, progress, protectedSlots, shiftDay, validDay, type Activity } from './plan';
 import { freeSlots, unavailableSlots } from './timelife';
 import { mealGuidance, nutritionReference, recoveryStatus, relaxationSuggestion } from './wellness';
-import { saveWorkBlock } from './work-block';
+import { saveWorkBlock, usesWorkBlock } from './work-block';
 
 type Target = { activityId?: string; title?: string; category?: 'movement' | 'nutrition'; from?: number };
 export type ProgramIntent =
@@ -71,7 +71,8 @@ export function localIntent(context: ProgramContext): ProgramIntent {
   }
   if (move) {
     const meal = value.includes('bua trua') ? 'Bữa trưa' : value.includes('bua toi') ? 'Bữa tối' : value.includes('bua sang') ? 'Bữa sáng' : undefined;
-    return { tool: 'move', day, title: name ?? meal, category, start: fromTo ? timing.end : timing.start, from: fromTo ? timing.start : undefined };
+    const work = value.match(/\b(?:doi|chuyen|lui|rui)\s+(?:lich\s+)?(cuoc hop|lam them|lich hoc|lam viec)\b/)?.[1];
+    return { tool: 'move', day, title: name ?? meal ?? work, category, start: fromTo ? timing.end : timing.start, from: fromTo ? timing.start : undefined };
   }
   if (/\b(?:gio trong|khoang trong|thoi gian ranh|ranh luc nao)\b/.test(value)) return { tool: 'read', day, topic: 'free' };
   if (/\b(?:an gi|mon gi|thuc don|bua an nhanh)\b/.test(value)) return { tool: 'read', day, topic: 'meal' };
@@ -100,9 +101,10 @@ function shortMovement(activity: Activity, duration: number | undefined, tired: 
 }
 
 export function executeProgramIntent(context: ProgramContext, intent: ProgramIntent): BanaResponse {
-  const { member, today, minute } = context;
+  const { today, minute } = context;
   const { day } = intent;
   if (!validDay(day) || day < shiftDay(today, -7) || day > shiftDay(today, 14)) return { text: 'Bạn muốn xem ngày nào trong kế hoạch gần đây?' };
+  const member = intent.tool === 'meeting' ? stageProgramForDay(context.member, day, today, 0) : context.member;
   const plan = planFor(member, day, today);
   if (intent.tool === 'read') {
     const from = day === today ? minute : 0;
@@ -173,6 +175,15 @@ export function executeProgramIntent(context: ProgramContext, intent: ProgramInt
   const needsReview = tired || Boolean(member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim());
   const before = intent.tool === 'meeting' ? undefined : findTarget(plan.activities, intent);
   if (intent.tool !== 'meeting' && !before) return { text: 'Bạn muốn đổi mục nào? Cho mình tên hoạt động hoặc giờ bắt đầu hiện tại.' };
+  if (intent.tool === 'move' && before && usesWorkBlock(before)) {
+    if (intent.start === undefined) return { text: 'Bạn muốn dời công việc sang mấy giờ?' };
+    const result = saveWorkBlock(member, day, today, minute, {
+      title: before.title, start: intent.start, end: intent.start + before.duration, edit: before,
+    }, 0);
+    if ('error' in result) return { text: result.error };
+    if (!result.draft) return { text: 'Công việc đã ở đúng khung giờ bạn chọn.' };
+    return { text: `“${before.title}” có thể chuyển sang ${clock(intent.start)}. Bạn xem lịch đã điều chỉnh trước khi áp dụng.`, proposal: result.draft };
+  }
   if (before && (before.locked || isProtected(before) || before.category === 'recovery' || !before.window || !isPending(before))) {
     return { text: 'Mục đó đang được bảo vệ, đã kết thúc hoặc thuộc khung cố định. Bạn muốn chọn một hoạt động linh hoạt khác?' };
   }

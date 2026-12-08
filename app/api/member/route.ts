@@ -2,15 +2,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { actionFingerprint, authorizedOrigin, cookieName, findAccount, receiptFor, saveState } from '../../../lib/server/accounts';
 import { dateSchema, memberSchema, profileSchema, reviewSchema } from '../../../lib/server/member-schema';
-import { readJson } from '../../../lib/server/http';
-import { buildProgram, hasUpcomingProgram, nextProgramStart, profileIssue } from '../../../lib/onboarding';
+import { readJson, withAccountStorage } from '../../../lib/server/http';
+import { attachProgram, hasUpcomingProgram, nextProgramStart, profileIssue } from '../../../lib/onboarding';
 import { decideSchedule, reverseSchedule } from '../../../lib/member-actions';
 import { localDay, localMinute } from '../../../lib/plan';
 import { manualEditsAllowed } from '../../../lib/server/member-program';
 import { saveWorkBlock } from '../../../lib/work-block';
 import { lifeTimeZone } from '../../../lib/life-data';
 import { addNotices } from '../../../lib/life-notices';
-import { protectFutureMovement } from '../../../lib/server/life-service';
+import { protectFutureMovement, runLifeAction } from '../../../lib/server/life-service';
+import { lifeProfileSchema } from '../../../lib/server/life-schema';
 
 export const runtime = 'nodejs';
 const headers = { 'Cache-Control': 'no-store' };
@@ -19,22 +20,23 @@ const identity = { accountId: z.uuid(), revision: z.number().int().nonnegative()
 const minute = z.number().int().min(0).max(1439);
 const workTitle = z.string().trim().min(1).max(80).regex(/^[^\r\n]+$/);
 const command = z.discriminatedUnion('action', [
-  z.object({ ...identity, action: z.literal('profile'), profile: profileSchema }),
-  z.object({ ...identity, action: z.literal('program'), start: dateSchema, expectedRevision: z.number().int().nonnegative(), profile: profileSchema.optional(), review: reviewSchema.optional() }),
+  z.object({ ...identity, action: z.literal('profile'), profile: profileSchema, lifeProfile: lifeProfileSchema.optional() }),
+  z.object({ ...identity, action: z.literal('program'), start: dateSchema, expectedRevision: z.number().int().nonnegative(),
+    profile: profileSchema.optional(), lifeProfile: lifeProfileSchema.optional(), review: reviewSchema.optional() }),
   z.object({ ...identity, action: z.literal('decide'), id: z.uuid(), accept: z.boolean() }),
   z.object({ ...identity, action: z.literal('undo'), day: dateSchema }),
   z.object({ ...identity, action: z.literal('work-block'), day: dateSchema, title: workTitle, start: minute, end: minute,
     edit: z.object({ id: z.string().max(80), title: z.string().max(100), start: minute, duration: z.number().int().min(1).max(1439) }).optional() }),
 ]);
 
-export function GET(request: NextRequest) {
-  return NextResponse.json({ account: findAccount(request.cookies.get(cookieName)?.value) ?? null }, { headers });
+const GETHandler = async (request: NextRequest) => {
+  return NextResponse.json({ account: await findAccount(request.cookies.get(cookieName)?.value) ?? null }, { headers });
 }
 
-export async function PUT(request: NextRequest) {
+const PUTHandler = async (request: NextRequest) => {
   if (!authorizedOrigin(request)) return NextResponse.json({ error: 'Không thể xác minh nguồn yêu cầu.' }, { status: 403, headers });
   const token = request.cookies.get(cookieName)?.value;
-  const account = findAccount(token);
+  const account = await findAccount(token);
   if (!account) return NextResponse.json({ error: 'Phiên đã kết thúc. Hãy đăng nhập lại.' }, { status: 401, headers });
   const body = await readJson(request, 5_000_000);
   if (body.tooLarge) return NextResponse.json({ error: 'Dữ liệu tài khoản vượt giới hạn lưu trữ.' }, { status: 413, headers });
@@ -51,16 +53,16 @@ export async function PUT(request: NextRequest) {
   }
   const { profile, chats, decisions, undo, history, weeks, issued, life } = account.state;
   const state = addNotices({ ...incoming, profile, chats, decisions, undo, history, weeks, issued, life }, today, localMinute(zone, now), +now);
-  if (!saveState(account, revision, state)) {
-    return NextResponse.json({ error: 'Dữ liệu đã thay đổi ở phiên khác. Hãy thử lại trên lịch mới nhất.', account: findAccount(token) ?? null }, { status: 409, headers });
+  if (!await saveState(account, revision, state)) {
+    return NextResponse.json({ error: 'Dữ liệu đã thay đổi ở phiên khác. Hãy thử lại trên lịch mới nhất.', account: await findAccount(token) ?? null }, { status: 409, headers });
   }
   return NextResponse.json({ account: { ...account, state, revision: revision + 1 } }, { headers });
 }
 
-export async function PATCH(request: NextRequest) {
+const PATCHHandler = async (request: NextRequest) => {
   if (!authorizedOrigin(request)) return NextResponse.json({ error: 'Không thể xác minh nguồn yêu cầu.' }, { status: 403, headers });
   const token = request.cookies.get(cookieName)?.value;
-  const account = findAccount(token);
+  const account = await findAccount(token);
   if (!account) return NextResponse.json({ error: 'Phiên đã kết thúc. Hãy đăng nhập lại.' }, { status: 401, headers });
   const body = await readJson(request, 12000);
   const input = command.safeParse(body.value);
@@ -69,11 +71,11 @@ export async function PATCH(request: NextRequest) {
   if (action.accountId !== account.id) return NextResponse.json({ error: 'Tài khoản đã thay đổi.' }, { status: 403, headers });
   const { requestId, revision, ...parameters } = action;
   const receipt = requestId ? { requestId, fingerprint: actionFingerprint(parameters), action: `member.${action.action}` } : undefined;
-  const duplicate = requestId ? receiptFor(account.id, requestId) : undefined;
+  const duplicate = requestId ? await receiptFor(account.id, requestId) : undefined;
   if (duplicate) return duplicate.fingerprint === receipt?.fingerprint
     ? NextResponse.json({ account, duplicate: true }, { headers })
     : NextResponse.json({ error: 'Yêu cầu đã được dùng cho một thao tác khác.' }, { status: 409, headers });
-  const conflict = () => NextResponse.json({ error: 'Dữ liệu đã thay đổi. Hãy kiểm tra và xác nhận lại.', account: findAccount(token) }, { status: 409, headers });
+  const conflict = async () => NextResponse.json({ error: 'Dữ liệu đã thay đổi. Hãy kiểm tra và xác nhận lại.', account: await findAccount(token) }, { status: 409, headers });
   if (revision !== account.revision) return conflict();
   let state = account.state;
   let decision: string | undefined;
@@ -85,16 +87,19 @@ export async function PATCH(request: NextRequest) {
   if (action.action === 'profile' || action.action === 'program') {
     const profile = action.profile ?? state.profile;
     if (!profile) return NextResponse.json({ error: 'Bạn cần hoàn thành hồ sơ trước.' }, { status: 422, headers });
-    const issue = profileIssue(profile);
+    const issue = profileIssue(profile, action.lifeProfile?.age ?? state.life?.profile?.age);
     if (issue) return NextResponse.json({ error: issue }, { status: 422, headers });
     state = { ...state, profile };
-    if (profile.limits.trim()) state = protectFutureMovement(state, { today, minute: currentMinute, at: +now });
+    const clock = { today, minute: currentMinute, at: +now };
+    if (action.lifeProfile) {
+      const result = runLifeAction(state, { type: 'profile', profile: action.lifeProfile }, clock, account.id);
+      if ('issue' in result) return NextResponse.json({ error: result.issue }, { status: result.status ?? 422, headers });
+      state = result.state;
+    } else if (profile.limits.trim()) state = protectFutureMovement(state, clock);
     if (action.action === 'program') {
       if (action.expectedRevision !== account.revision || action.start !== nextProgramStart(state, today) ||
         state.weeks?.[action.start] || hasUpcomingProgram(state, today)) return conflict();
-      const { days, overview } = buildProgram(state, profile, action.start, action.review, today);
-      state.weeks = { ...state.weeks, [action.start]: { start: action.start, createdAt: Date.now(), days, overview, review: action.review } };
-      state.days = Object.fromEntries(Object.entries(state.days).map(([date, plan]) => [date, days[date] ?? plan]));
+      state = attachProgram(state, profile, action.start, today, +now, action.review);
     }
   } else if (action.action === 'work-block') {
     const result = saveWorkBlock(state, action.day, today, currentMinute, action, +now);
@@ -120,6 +125,9 @@ export async function PATCH(request: NextRequest) {
     changedIds = result.draft?.changes.flatMap(change => change.before ? [change.before.id] : []);
   }
   state = addNotices(state, today, currentMinute, +now, action.action === 'work-block' && action.day === today || decision === 'applied');
-  if (!saveState(account, account.revision, state, receipt)) return conflict();
+  if (!await saveState(account, account.revision, state, receipt)) return conflict();
   return NextResponse.json({ account: { ...account, revision: account.revision + 1, state }, decision, changedIds }, { headers });
 }
+export const GET = withAccountStorage(GETHandler);
+export const PUT = withAccountStorage(PUTHandler);
+export const PATCH = withAccountStorage(PATCHHandler);
