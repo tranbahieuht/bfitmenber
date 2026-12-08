@@ -10,6 +10,7 @@ import type { Admin } from './admin-auth';
 import { assignedMembers } from './admin-auth';
 import { readLogs, writeLog, type LogEntry } from './audit';
 import { listPhotos, signedPhotoUrl } from './body-photos';
+import { deliverableEmail, placeholderEmail } from './identity';
 import { summarize, writeSummary, type MemberSummary } from './member-summary';
 import { resetLink, resetMailConfig, sendResetMail } from './reset-mail';
 
@@ -18,13 +19,15 @@ export type AccessStatus = 'active' | 'invited' | 'locked';
 export interface MemberRow {
   id: string;
   email: string;
+  username?: string;
+  testAccount: boolean;
   status: AccessStatus;
   createdAt?: number;
   deletionRequestedAt?: number;
   summary: MemberSummary;
 }
 
-type RawMember = { id: string; email: string; status: string | null; created_at: number | string | null;
+type RawMember = { id: string; email: string; username: string | null; test_account: number | string | null; status: string | null; created_at: number | string | null;
   deletion_requested_at: number | string | null; summary: string | null; state?: string };
 
 function memberFilter(ids: string[] | undefined, values: (string | number)[]) {
@@ -38,7 +41,7 @@ function memberFilter(ids: string[] | undefined, values: (string | number)[]) {
 export async function listMembers(admin: Admin): Promise<MemberRow[]> {
   const values: (string | number)[] = [];
   const scope = memberFilter(await assignedMembers(admin), values);
-  const rows = await accountRows<RawMember>(`SELECT m.id, m.email, a.status, a.created_at, a.deletion_requested_at, s.summary
+  const rows = await accountRows<RawMember>(`SELECT m.id, m.email, m.username, a.test_account, a.status, a.created_at, a.deletion_requested_at, s.summary
     FROM bfit_member.members m LEFT JOIN bfit_member.member_access a ON a.member_id = m.id
     LEFT JOIN bfit_member.member_summaries s ON s.member_id = m.id WHERE 1 = 1${scope} ORDER BY m.email LIMIT 2000`, values);
   // Accounts created before the summary index existed are summarised on first read.
@@ -52,8 +55,8 @@ export async function listMembers(admin: Admin): Promise<MemberRow[]> {
     }
   }
   return rows.map(row => ({
-    id: row.id, email: row.email, status: (row.status ?? 'active') as AccessStatus,
-    createdAt: row.created_at === null ? undefined : Number(row.created_at),
+    id: row.id, email: row.email, username: row.username ?? undefined, testAccount: Number(row.test_account ?? 0) === 1,
+    status: (row.status ?? 'active') as AccessStatus, createdAt: row.created_at === null ? undefined : Number(row.created_at),
     deletionRequestedAt: row.deletion_requested_at === null ? undefined : Number(row.deletion_requested_at),
     summary: row.summary ? JSON.parse(row.summary) : states.get(row.id)!,
   }));
@@ -80,15 +83,16 @@ export async function dashboard(admin: Admin) {
   };
 }
 
-export interface MemberRecord { id: string; email: string; revision: number; state: MemberState; status: AccessStatus;
+export interface MemberRecord { id: string; email: string; username?: string; testAccount: boolean; revision: number; state: MemberState; status: AccessStatus;
   createdAt?: number; deletionRequestedAt?: number }
 
 export async function loadMember(id: string): Promise<MemberRecord | undefined> {
-  const [row] = await accountRows<RawMember & { revision: number; state: string }>(`SELECT m.id, m.email, m.revision, m.state, a.status, a.created_at,
+  const [row] = await accountRows<RawMember & { revision: number; state: string }>(`SELECT m.id, m.email, m.username, a.test_account, m.revision, m.state, a.status, a.created_at,
     a.deletion_requested_at FROM bfit_member.members m LEFT JOIN bfit_member.member_access a ON a.member_id = m.id WHERE m.id = $1`, [id]);
   if (!row) return undefined;
   return {
-    id: row.id, email: row.email, revision: Number(row.revision), status: (row.status ?? 'active') as AccessStatus,
+    id: row.id, email: row.email, username: row.username ?? undefined, testAccount: Number(row.test_account ?? 0) === 1,
+    revision: Number(row.revision), status: (row.status ?? 'active') as AccessStatus,
     state: stampLocks({ ...initialMember, ...JSON.parse(row.state), sample: false }, Date.now()),
     createdAt: row.created_at === null ? undefined : Number(row.created_at),
     deletionRequestedAt: row.deletion_requested_at === null ? undefined : Number(row.deletion_requested_at),
@@ -129,12 +133,14 @@ export async function adminWrite(admin: Admin, record: MemberRecord, expected: n
     logs: (effects.logs ?? []).map(entry => ({ ...entry, actor: entry.source === 'ADMIN' ? admin.email : entry.actor })) });
 }
 
-export interface NewMember { email: string; name: string; goal?: string; occupation?: string; heightCm?: number; weightKg?: number; limits?: string }
+export interface NewMember { email?: string; username?: string; name: string; goal?: string; occupation?: string; heightCm?: number; weightKg?: number; limits?: string }
 
 // Creates an invited account. The password is set by the member through the
 // single-use activation link; nobody else knows it.
 export async function createInvitedMember(admin: Admin, input: NewMember) {
   const id = randomUUID();
+  // A username-only member gets an undeliverable placeholder address; the admin hands over the activation link.
+  const email = input.email ?? placeholderEmail(input.username!, 'member');
   const salt = randomBytes(16).toString('hex');
   const verifier = randomBytes(32).toString('hex');
   const now = Date.now();
@@ -145,8 +151,8 @@ export async function createInvitedMember(admin: Admin, input: NewMember) {
     ...(Object.keys(life).length ? { life: { profile: life } } : {}) };
   if (input.weightKg) state = recordWeight(state, input.weightKg, now);
   const created = await accountTransaction(async query => {
-    const rows = await query('INSERT INTO bfit_member.members (id, email, salt, verifier, state) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(email) DO NOTHING RETURNING id',
-      [id, input.email, salt, verifier, JSON.stringify(state)]);
+    const rows = await query('INSERT INTO bfit_member.members (id, email, username, salt, verifier, state) VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING id',
+      [id, email, input.username ?? null, salt, verifier, JSON.stringify(state)]);
     if (!rows.length) return false;
     await query(`INSERT INTO bfit_member.member_access (member_id, status, created_at, created_by, updated_at) VALUES ($1,'invited',$2,$3,$2)`, [id, now, admin.email]);
     await writeSummary(query, id, state, false);
@@ -155,14 +161,14 @@ export async function createInvitedMember(admin: Admin, input: NewMember) {
     return true;
   });
   if (!created) return undefined;
-  return { id, ...await sendInvitation(input.email) };
+  return { id, ...await sendInvitation(email) };
 }
 
 export async function sendInvitation(email: string) {
   const token = await issuePasswordReset(email, 7 * 24 * 60);
   if (!token) return { delivered: false };
   const config = resetMailConfig();
-  if (config) {
+  if (config && deliverableEmail(email)) {
     await sendResetMail(config, email, token, 'invite');
     return { delivered: true };
   }
@@ -171,12 +177,19 @@ export async function sendInvitation(email: string) {
   return { delivered: false, link: origin ? resetLink(origin, token) : `#dat-lai-mat-khau?ma=${token}` };
 }
 
-export async function sendPasswordReset(email: string) {
+// Mails a reset link when possible. Otherwise (no mail provider, or a username-only
+// account) the single-use link is returned once for the admin to hand over privately.
+// The admin never sees or sets the password itself.
+export async function sendPasswordReset(email: string): Promise<{ delivered: boolean; link?: string } | undefined> {
+  const token = await issuePasswordReset(email, 60);
+  if (!token) return undefined;
   const config = resetMailConfig();
-  if (!config) return false;
-  const token = await issuePasswordReset(email);
-  if (token) await sendResetMail(config, email, token);
-  return true;
+  if (config && deliverableEmail(email)) {
+    await sendResetMail(config, email, token);
+    return { delivered: true };
+  }
+  const origin = process.env.BFIT_APP_ORIGIN;
+  return { delivered: false, link: origin ? resetLink(origin, token) : `#dat-lai-mat-khau?ma=${token}` };
 }
 
 export async function setAccess(admin: Admin, id: string, status: 'active' | 'locked') {

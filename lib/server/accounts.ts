@@ -4,6 +4,7 @@ import { initialMember, type MemberAccount, type MemberState } from '../member-d
 import { accountRows, accountTransaction, redeemPasswordReset, writeAccountState, type Receipt } from './account-storage';
 import { stampLocks } from '../coach';
 import { writeLog, writeVersion, type LogEntry, type VersionEntry } from './audit';
+import { blockedAccess, parseIdentifier } from './identity';
 import { writeSummary } from './member-summary';
 
 export const cookieName = 'bfit_session';
@@ -53,10 +54,14 @@ export async function createMember(email: string, password: string, name: string
   return inserted ? { id, verifier } : undefined;
 }
 
-export async function verifyMember(email: string, password: string) {
-  const [row] = await accountRows<{ id: string; salt: string; verifier: string }>(
-    `SELECT m.id, m.salt, m.verifier FROM bfit_member.members m WHERE m.email = $1
-     AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND a.status = 'locked')`, [email]);
+// Accepts an email or a username. Locked accounts, and test accounts outside an
+// enabled test environment, never verify. Timing is the same for unknown accounts.
+export async function verifyMember(identifier: string, password: string) {
+  const parsed = parseIdentifier(identifier);
+  const column = parsed?.kind === 'username' ? 'm.username' : 'm.email';
+  const [row] = parsed ? await accountRows<{ id: string; salt: string; verifier: string }>(
+    `SELECT m.id, m.salt, m.verifier FROM bfit_member.members m WHERE ${column} = $1
+     AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND ${blockedAccess()})`, [parsed.value]) : [];
   const calculated = await derive(password, row?.salt ?? '0'.repeat(32));
   const expected = Buffer.from(row?.verifier ?? '00'.repeat(32), 'hex');
   return expected.length === calculated.length && timingSafeEqual(calculated, expected) && row
@@ -69,7 +74,7 @@ export async function startSession(member: { id: string; verifier: string }) {
   await accountRows('DELETE FROM bfit_member.sessions WHERE expires <= $1', [now]);
   const sessions = await accountRows(`INSERT INTO bfit_member.sessions (digest, member_id, expires)
     SELECT $1, member_id, $2 FROM (SELECT m.id AS member_id FROM bfit_member.members m WHERE m.id = $3 AND m.verifier = $4
-      AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND a.status = 'locked') FOR UPDATE OF m) verified
+      AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND ${blockedAccess()}) FOR UPDATE OF m) verified
     RETURNING digest`, [digest(token), now + sessionSeconds * 1000, member.id, member.verifier]);
   return sessions.length ? token : undefined;
 }
@@ -105,7 +110,7 @@ export async function findAccount(token?: string): Promise<MemberAccount | undef
   const [row] = await accountRows<{ id: string; email: string; state: string; revision: number }>(
     `SELECT m.id, m.email, m.state, m.revision FROM bfit_member.members m
      JOIN bfit_member.sessions s ON s.member_id = m.id WHERE s.digest = $1 AND s.expires > $2
-     AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND a.status = 'locked')`, [digest(token), Date.now()]);
+     AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND ${blockedAccess()})`, [digest(token), Date.now()]);
   const configured = process.env.BFIT_BANA_URL || process.env.BFIT_OPENAI_API_KEY && process.env.BFIT_OPENAI_MODEL;
   // Expired coach locks are released whenever the account is loaded.
   return row ? { ...row, state: stampLocks({ ...initialMember, ...JSON.parse(row.state), sample: false }, Date.now()), banaMode: configured ? 'adapter' : 'rules' } : undefined;

@@ -134,7 +134,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
   return <>
     <header className={styles.title}>
       <div><h1>{state.name || member.email}</h1>
-        <p>{member.email} · <span className={styles.badge} data-tone={member.status === 'locked' ? 'bad' : member.status === 'invited' ? 'info' : 'good'}>{statusLabels[member.status]}</span>
+        <p>{member.username ? `@${member.username}` : member.email}{member.testAccount ? ' · tài khoản thử nghiệm' : ''} · <span className={styles.badge} data-tone={member.status === 'locked' ? 'bad' : member.status === 'invited' ? 'info' : 'good'}>{statusLabels[member.status]}</span>
           {member.deletionRequestedAt && <> · <span className={styles.badge} data-tone="bad">Yêu cầu xóa {formatTime(member.deletionRequestedAt)}</span></>}</p></div>
       <span className={styles.badge} data-tone="info">Chế độ {mode}</span>
     </header>
@@ -169,7 +169,12 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
             const sent = result?.extra?.invitation as { delivered: boolean; link?: string } | undefined;
             if (sent?.link) setInvitation(sent.link.startsWith('#') ? `${window.location.origin}/${sent.link}` : sent.link);
           }}>Gửi lại lời mời</GlassButton>}
-          {member.status === 'active' && <GlassButton disabled={busy} onClick={() => run({ action: 'reset' }, 'Đã gửi liên kết đặt lại mật khẩu tới email thành viên.')}>Gửi đặt lại mật khẩu</GlassButton>}
+          {member.status === 'active' && <GlassButton disabled={busy} onClick={async () => {
+            const result = await run({ action: 'reset' }, 'Đã tạo yêu cầu đặt lại mật khẩu.');
+            const reset = result?.extra?.reset as { delivered: boolean; link?: string } | undefined;
+            if (reset?.delivered) setNotice({ tone: 'ok', text: 'Đã gửi liên kết đặt lại mật khẩu tới email thành viên.' });
+            if (reset?.link) setInvitation(reset.link.startsWith('#') ? `${window.location.origin}/${reset.link}` : reset.link);
+          }}>Đặt lại mật khẩu</GlassButton>}
           <GlassButton disabled={busy} onClick={() => run({ action: 'deletion', requested: !member.deletionRequestedAt },
             member.deletionRequestedAt ? 'Đã hủy yêu cầu xóa.' : 'Đã ghi nhận yêu cầu xóa.')}>{member.deletionRequestedAt ? 'Hủy yêu cầu xóa' : 'Ghi nhận yêu cầu xóa'}</GlassButton>
           {admin.role === 'owner' && member.deletionRequestedAt && <GlassButton disabled={busy} onClick={async () => {
@@ -177,7 +182,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
             if (confirmEmail) await run({ action: 'delete', confirmEmail }, 'Đã xóa tài khoản.');
           }}>Xóa vĩnh viễn</GlassButton>}
         </div>
-        {invitation && <div className={styles.secret}><span>Liên kết kích hoạt (chỉ hiển thị một lần, gửi riêng cho thành viên):</span><code>{invitation}</code></div>}
+        {invitation && <div className={styles.secret}><span>Liên kết dùng một lần (hiển thị một lần, gửi riêng cho thành viên để họ tự đặt mật khẩu):</span><code>{invitation}</code></div>}
         {admin.role === 'owner' && <>
           <h3>Người phụ trách</h3>
           {coaches.length ? <ul className={styles.list}>{coaches.map(coach => <li key={coach.id}>

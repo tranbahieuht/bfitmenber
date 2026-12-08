@@ -142,7 +142,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     await page.waitForURL('**/#bat-dau');
     if (!postgres) {
       const migrated = new DatabaseSync(join(dir, 'members.sqlite'), { readOnly: true });
-      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 3);
+      assert.equal(migrated.prepare('PRAGMA user_version').get()?.user_version, 4);
       assert.equal(migrated.prepare('SELECT revision FROM members WHERE id = ?').get(legacyId)?.revision, 4);
       migrated.close();
     }

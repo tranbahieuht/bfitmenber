@@ -26,7 +26,8 @@ BMI is shown only for members aged 18 or over, as a reference. Nothing is inferr
 ## Admin access
 
 - Admin identities live in `admin_users`, separate from members. Passwords are scrypt verifiers; a TOTP code is required at every sign-in and each code is accepted once. Sessions last 12 hours in an `HttpOnly`, `SameSite=Strict` cookie, are deleted on sign-out and on password change.
-- Roles: **owner** (all members, coach management, permanent deletion) and **coach** (assigned members only). Unassigned and unknown members both return 404.
+- Roles: **owner**, shown as *Super admin* (all members, coach management, permanent deletion, BANA intervention) and **coach** (assigned members only). Unassigned and unknown members both return 404.
+- Admins and members sign in with a username or an email. Usernames are lower-case, 3–32 characters (a–z, 0–9, `.`, `_`, `-`), unique per table. Username-only accounts get a `*.bfit.invalid` placeholder address that never receives mail; invitations and resets for them return a single-use link to the admin instead.
 - Every admin page checks the session on the server before reading data. Every admin API checks origin, session, rate limit (240/min), role and member access.
 - Admins never see passwords. Members are created as *invited* with a random verifier; the member sets a password through a single-use link valid 7 days. Without mail configuration the link is shown once to the admin.
 - Admins do not receive private BANA conversations, journal reflections or decision tokens (`adminView`).
@@ -45,10 +46,14 @@ BMI is shown only for members aged 18 or over, as a reference. Nothing is inferr
 
 `weeklyReview` reads weight history, energy, sleep, programme fit, difficulties, completion and limits. It changes the next week's intensity only on sustained or combined signals, never on one weigh-in, never changes the weight target, and flags rapid weight change for human support instead of reacting. In MANUAL mode or a frozen week the result is a pending proposal.
 
+## Test accounts
+
+`npm run db:seed -- --test-accounts` creates `test1`…`test5` (password `TEST_ACCOUNT_PASSWORD`, default `pass123`), each a normal member with its own state, programme, progress, photos and BANA memory, flagged `member_access.test_account = 1`. The server refuses their sign-in and ends their sessions unless `BFIT_ENABLE_TEST_ACCOUNTS=1`, and always on production (`VERCEL_ENV=production`). Re-running the seed keeps their data; `--reset-test-passwords` restores the default password. Members with no programme start in onboarding after signing in.
+
 ## Bootstrap and operations
 
 1. Apply migrations: `BFIT_POSTGRES_URL=… npm run db:migrate`.
-2. Create the owner: `BFIT_POSTGRES_URL=… npm run admin:create -- --email owner@your-domain`. A second owner requires `--allow-additional-owner`.
+2. Create the super admin: `BFIT_POSTGRES_URL=… ADMIN_INITIAL_PASSWORD=… npm run db:seed`. If the authenticator is lost, run it again with `--reset-admin`. Further owners can be created with `npm run admin:create -- --email … --allow-additional-owner`.
 3. Optional: set `BFIT_MEDIA_SECRET` (32+ characters) in Vercel; otherwise a key is generated in `app_keys`.
 4. Configure `BFIT_APP_ORIGIN`, `BFIT_RESET_MAIL_KEY` and `BFIT_RESET_MAIL_FROM` so invitations and resets are mailed.
 

@@ -70,6 +70,12 @@ function local() {
       .split('-- PostgreSQL only')[0].replaceAll('bfit_member.', '').replaceAll('BYTEA', 'BLOB');
     db.exec(`BEGIN IMMEDIATE;${ddl} PRAGMA user_version = 3; COMMIT;`);
   }
+  if (Number(db.prepare('PRAGMA user_version').get()?.user_version ?? 0) < 4) {
+    // SQLite has no ADD COLUMN IF NOT EXISTS; the user_version gate runs this once.
+    const ddl = readFileSync(join(process.cwd(), 'migrations', '004_accounts.sql'), 'utf8')
+      .replaceAll('bfit_member.', '').replaceAll('ADD COLUMN IF NOT EXISTS', 'ADD COLUMN');
+    db.exec(`BEGIN IMMEDIATE;${ddl} PRAGMA user_version = 4; COMMIT;`);
+  }
   sqlite = db;
   return db;
 }

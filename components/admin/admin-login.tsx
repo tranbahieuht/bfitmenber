@@ -23,7 +23,7 @@ export function AdminLogin() {
     <div className="site-backdrop" aria-hidden="true" />
     <form className={`glass-surface ${styles.loginCard} ${styles.form}`} onSubmit={submit}>
       <div><p className={styles.muted}>BFit Admin</p><h1>Đăng nhập quản trị</h1></div>
-      <label>Email<input name="email" type="email" required autoComplete="username" maxLength={254} /></label>
+      <label>Tên đăng nhập hoặc email<input name="email" required autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={254} /></label>
       <label>Mật khẩu<input name="password" type="password" required autoComplete="current-password" maxLength={128} /></label>
       <label>Mã xác thực 6 số<input name="code" inputMode="numeric" pattern="\d{6}" required autoComplete="one-time-code" maxLength={6} /></label>
       {error && <p className={styles.error} role="alert">{error}</p>}

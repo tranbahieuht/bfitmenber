@@ -13,9 +13,10 @@
     "typecheck": "tsc --noEmit",
     "db:migrate": "node --env-file-if-exists=.env.local scripts/migrate-postgres.mjs",
     "db:import-sqlite": "node --env-file-if-exists=.env.local scripts/import-sqlite.mjs",
-    "test": "tsx --test tests/program.test.ts tests/beta.test.ts tests/body-admin.test.ts",
-    "test:e2e": "tsx --test tests/beta-e2e.ts tests/admin-e2e.ts",
-    "admin:create": "tsx --env-file-if-exists=.env.local scripts/create-admin.mts"
+    "test": "tsx --test tests/program.test.ts tests/beta.test.ts tests/body-admin.test.ts tests/accounts.test.ts",
+    "test:e2e": "tsx --test --test-concurrency=1 tests/beta-e2e.ts tests/admin-e2e.ts tests/accounts-e2e.ts",
+    "admin:create": "tsx --env-file-if-exists=.env.local scripts/create-admin.mts",
+    "db:seed": "tsx --env-file-if-exists=.env.local scripts/seed-accounts.mts"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.2.8",
