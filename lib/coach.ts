@@ -1,7 +1,7 @@
 import { ageOn, bodyWeek } from './body';
 import type { MemberState } from './member-data';
-import type { ProgramOverview } from './onboarding';
-import { isSleep, minutesOf, mondayOf, ordered, overlaps, shiftDay, type Activity, type Category, type DayPlan } from './plan';
+import type { ProgramOverview, ProgramWeek } from './onboarding';
+import { isSleep, minutesOf, mondayOf, ordered, overlaps, protectedSlots, shiftDay, type Activity, type Category, type DayPlan } from './plan';
 import { recoveryStatus } from './wellness';
 
 export const programModes = ['AUTO', 'HYBRID', 'MANUAL'] as const;
@@ -37,6 +37,7 @@ export interface CoachProposal {
   status: 'pending' | 'approved' | 'rejected';
   summary: string;
   days: Record<string, DayPlan>;
+  basis?: string;
   overview?: ProgramOverview;
   issues: string[];
   decidedAt?: number;
@@ -48,11 +49,12 @@ export interface CoachState {
   locks: CoachLock[];
   proposals: CoachProposal[];
   instructions?: string;
+  guidance?: 'lighter' | 'rest';
   updatedAt?: number;
 }
 
 export function coachMode(member: MemberState): ProgramMode {
-  return member.coach?.mode ?? 'AUTO';
+  return member.coach?.mode ?? 'HYBRID';
 }
 
 // A member becomes supervised on the first admin intervention. HYBRID is the default then.
@@ -82,6 +84,11 @@ export function dayFrozen(member: MemberState, day: string, now: number) {
 
 export function weekFrozen(member: MemberState, monday: string, now: number) {
   return activeLocks(member, now).find(lock => lock.scope === 'week' && lock.day === monday);
+}
+
+export function hasLocksInWeek(member: MemberState, day: string, now: number) {
+  const monday = mondayOf(day);
+  return activeLocks(member, now).some(lock => mondayOf(lock.day) === monday);
 }
 
 function stampPlan(plan: DayPlan, day: string, locks: CoachLock[]) {
@@ -146,16 +153,22 @@ export function minimumSleepHours(member: MemberState, today: string) {
 export interface PlanCheck { errors: string[]; warnings: string[] }
 
 // Safety rules for plans edited by a person. A lock never bypasses these checks.
-export function checkPlan(member: MemberState, day: string, plan: DayPlan, original: DayPlan, today: string, previousDay?: DayPlan): PlanCheck {
+export function checkPlan(member: MemberState, day: string, plan: DayPlan, original: DayPlan, today: string,
+  previousDay?: DayPlan, followingDay?: DayPlan): PlanCheck {
   const errors: string[] = [];
   const warnings: string[] = [];
   const active = ordered(plan.activities.filter(item => !item.skipped));
+  const originalById = new Map(original.activities.map(item => [item.id, item]));
+  const reserved = protectedSlots(member.protectedTime);
   const ids = [...plan.activities, ...plan.habits].map(item => item.id);
   if (new Set(ids).size !== ids.length) errors.push('Mỗi hoạt động cần một mã riêng.');
   for (const item of active) {
     if (!item.title.trim()) errors.push('Mỗi hoạt động cần có tên.');
     if (item.duration < 1 || item.start < 0 || item.start > 1439) errors.push(`“${item.title}” có thời gian không hợp lệ.`);
     if (!isSleep(item) && item.start + item.duration > 1440) errors.push(`“${item.title}” cần kết thúc trong ngày.`);
+    const before = originalById.get(item.id);
+    if (!isSleep(item) && (!before || before.skipped || before.start !== item.start || before.duration !== item.duration) &&
+      reserved.some(slot => overlaps(item, slot))) errors.push(`“${item.title}” trùng khung giờ thành viên đã bảo vệ.`);
   }
   for (let i = 1; i < active.length; i++) {
     if (overlaps(active[i - 1], active[i])) errors.push(`Trùng giờ: “${active[i - 1].title}” và “${active[i].title}”.`);
@@ -166,6 +179,11 @@ export function checkPlan(member: MemberState, day: string, plan: DayPlan, origi
     const clash = active.find(item => item.start < end);
     if (clash) errors.push(`“${clash.title}” trùng với ${isSleep(block) ? 'giờ ngủ' : `“${block.title}”`} từ hôm trước.`);
   }
+  for (const block of active) {
+    const end = block.start + block.duration - 1440;
+    const clash = followingDay?.activities.find(item => !item.skipped && item.start < end);
+    if (clash) errors.push(`“${block.title}” trùng với “${clash.title}” ngày tiếp theo.`);
+  }
   const minimum = minimumSleepHours(member, today);
   const sleep = active.filter(isSleep);
   const originalSleep = original.activities.filter(item => isSleep(item) && !item.skipped);
@@ -175,6 +193,9 @@ export function checkPlan(member: MemberState, day: string, plan: DayPlan, origi
   if (meals(plan) < meals(original)) errors.push('Không bỏ bữa để thêm việc. Hãy dời giờ ăn thay vì xóa.');
   const limits = Boolean(member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim());
   const movement = active.filter(item => item.category === 'movement');
+  if (member.coach?.guidance === 'rest' && movement.some(item => !originalById.get(item.id)?.completed)) {
+    errors.push('Người phụ trách đang tạm ngưng xếp vận động cho thành viên.');
+  }
   if (limits && movement.some(item => item.detail?.intensity === 'hard')) {
     errors.push('Thành viên đã ghi giới hạn vận động. Không đặt cường độ cao.');
   }
@@ -195,7 +216,7 @@ export function checkPlan(member: MemberState, day: string, plan: DayPlan, origi
   return { errors: [...new Set(errors)], warnings: [...new Set(warnings)] };
 }
 
-export interface DaySnapshot { override: DayPlan | null; baseline: DayPlan | null }
+export interface DaySnapshot { override: DayPlan | null; baseline: DayPlan | null; week?: Omit<ProgramWeek, 'days'> }
 export type ProgramSnapshot = Record<string, DaySnapshot>;
 
 export function baselineWeek(member: MemberState, day: string) {
@@ -203,24 +224,57 @@ export function baselineWeek(member: MemberState, day: string) {
 }
 
 export function snapshotDays(member: MemberState, days: string[]): ProgramSnapshot {
-  return Object.fromEntries(days.map(day => [day, { override: member.days[day] ?? null, baseline: baselineWeek(member, day)?.days[day] ?? null }]));
+  return Object.fromEntries(days.map(day => {
+    const week = baselineWeek(member, day);
+    return [day, {
+      override: member.days[day] ?? null, baseline: week?.days[day] ?? null,
+      ...(week && { week: { start: week.start, createdAt: week.createdAt, overview: week.overview, review: week.review } }),
+    }];
+  }));
+}
+
+export function changedProgramDays(before: MemberState, after: MemberState) {
+  if (before.days === after.days && before.weeks === after.weeks) return [];
+  const weekPlans = (state: MemberState) => Object.assign({}, ...Object.values(state.weeks ?? {}).map(week => week.days)) as Record<string, DayPlan>;
+  const oldWeeks = weekPlans(before);
+  const newWeeks = weekPlans(after);
+  const days = new Set([...Object.keys(before.days), ...Object.keys(after.days), ...Object.keys(oldWeeks), ...Object.keys(newWeeks)]);
+  const definition = (plan?: DayPlan) => plan && JSON.stringify({
+    activities: plan.activities.map(item => ({ ...item, completed: undefined })),
+    habits: plan.habits.map(item => ({ ...item, completed: undefined })),
+  }, (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).sort(([a], [b]) => a.localeCompare(b))) : value);
+  return [...days].filter(day => {
+    const a = before.days[day] ?? oldWeeks[day];
+    const b = after.days[day] ?? newWeeks[day];
+    return a !== b && definition(a) !== definition(b) ||
+      oldWeeks[day] !== newWeeks[day] && definition(oldWeeks[day]) !== definition(newWeeks[day]);
+  });
 }
 
 export function restoreSnapshot(member: MemberState, snapshot: ProgramSnapshot, at: number): MemberState {
   const days = { ...member.days };
   const weeks = { ...member.weeks };
-  for (const [day, { override, baseline }] of Object.entries(snapshot)) {
+  for (const [day, { override, baseline, week: entry }] of Object.entries(snapshot)) {
     if (override) days[day] = override;
     else delete days[day];
     const week = Object.values(weeks).find(entry => entry.days[day]);
-    if (week) {
+    if (week && (!entry || entry.start === week.start)) {
       const weekDays = { ...week.days };
       if (baseline) weekDays[day] = baseline;
       else delete weekDays[day];
-      weeks[week.start] = { ...week, days: weekDays };
+      if (Object.keys(weekDays).length) weeks[week.start] = { ...week, ...entry, days: weekDays };
+      else delete weeks[week.start];
     } else if (baseline) {
-      const start = mondayOf(day);
-      weeks[start] = { ...(weeks[start] ?? { start, createdAt: at, days: {} }), days: { ...weeks[start]?.days, [day]: baseline } };
+      if (week) {
+        const remaining = { ...week.days };
+        delete remaining[day];
+        if (Object.keys(remaining).length) weeks[week.start] = { ...week, days: remaining };
+        else delete weeks[week.start];
+      }
+      const start = entry?.start ?? mondayOf(day);
+      const destination = weeks[start] ?? { start, createdAt: at, days: {} };
+      weeks[start] = { ...destination, ...entry, days: { ...destination.days, [day]: baseline } };
     }
   }
   return { ...member, days, weeks };

@@ -17,13 +17,13 @@ Copy `.env.example` to `.env.local` when you need configuration. With no AI prov
 
 ## Account storage
 
-Local development defaults to SQLite in `.bfit`. On Vercel the runtime accepts the Neon integration's `DATABASE_URL` or an explicit `BFIT_POSTGRES_URL` override. Apply the schema with `npm run db:migrate` using an explicit `BFIT_POSTGRES_URL`, or run `migrations/001_member_postgres.sql` in the PostgreSQL console for the intended environment. Use a database role that owns the private `bfit_member` schema. Keep the connection string server-side and enable TLS for a hosted database.
+Local development defaults to SQLite in `.bfit`. On Vercel the runtime accepts the Neon integration's `DATABASE_URL` or an explicit `BFIT_POSTGRES_URL` override. Apply pending migrations with `npm run db:migrate` using an explicit `BFIT_POSTGRES_URL` for the intended environment. Use a database role that owns the private `bfit_member` schema. Keep the connection string server-side and enable TLS for a hosted database.
 
 To transfer a persistent SQLite installation, set `BFIT_SQLITE_IMPORT_FILE` to the absolute path of a consistent SQLite snapshot and run `npm run db:import-sqlite` against the migrated destination. The transfer preserves Member IDs, password verifiers, schedules, account revisions and action receipts. It rolls back on conflicting destination records. Members sign in again after the transfer.
 
 ## Password recovery
 
-Apply migration `002_password_resets.sql` to the intended PostgreSQL database. The migration command applies both SQL files in order. Configure the canonical HTTPS `BFIT_APP_ORIGIN`, a Resend server key in `BFIT_RESET_MAIL_KEY` and a verified sender in `BFIT_RESET_MAIL_FROM`. The app uses an expiring single-use link and revokes prior sessions after a successful reset. The mail fixture in the local browser suite receives synthetic messages on loopback. [Resend Send Email API](https://resend.com/docs/api-reference/emails/send-email)
+Migration `002_password_resets.sql` creates the reset token store. Configure the canonical HTTPS `BFIT_APP_ORIGIN`, a Resend server key in `BFIT_RESET_MAIL_KEY` and a verified sender in `BFIT_RESET_MAIL_FROM`. The app uses an expiring single-use link and revokes prior sessions after a successful reset. The mail fixture in the local browser suite receives synthetic messages on loopback. [Resend Send Email API](https://resend.com/docs/api-reference/emails/send-email)
 
 ## Body tracking and BFit Admin
 
@@ -34,12 +34,12 @@ Create the initial accounts from a trusted machine against the intended database
 ```sh
 BFIT_POSTGRES_URL=postgres://… npm run db:migrate   # optional; the server also does this
 BFIT_POSTGRES_URL=postgres://… ADMIN_INITIAL_PASSWORD=… npm run db:seed                    # super admin tranbahieu
-BFIT_POSTGRES_URL=postgres://… ADMIN_INITIAL_PASSWORD=… npm run db:seed -- --test-accounts  # plus test1…test5
+BFIT_ENABLE_TEST_ACCOUNTS=1 BFIT_POSTGRES_URL=postgres://… ADMIN_INITIAL_PASSWORD=… npm run db:seed -- --test-accounts  # isolated database
 ```
 
 The seed can run again safely: existing accounts are kept unchanged. It prints the super admin's TOTP secret once, on creation (or with `--reset-admin`, which also replaces the password from `ADMIN_INITIAL_PASSWORD`). Add the secret to an authenticator app and sign in at `/admin/login` with the username, password and 6-digit code. Owners (shown as **Super admin**) create coach accounts in **Cài đặt** and assign members from each member's profile. The member interface never links to `/admin`.
 
-Members sign in with a username or an email. Test accounts `test1`…`test5` sign in only where the server sets `BFIT_ENABLE_TEST_ACCOUNTS=1`, and never on the production deployment (`VERCEL_ENV=production`): set the variable for the Preview environment only.
+Members sign in with a username or an email. Seeding and signing in to `test1`…`test5` require `BFIT_ENABLE_TEST_ACCOUNTS=1` and are blocked on Vercel Production. Use a separate database and set the flag only on that Preview or local environment.
 
 ## Verify
 
@@ -57,3 +57,4 @@ The browser suite runs the production build on localhost against local SQLite an
 - [Architecture, TimeLife and API contracts](docs/bana-beta.md)
 - [Feature matrix, verification and operational checklist](docs/bana-quality.md)
 - [Body tracking, admin and governance](docs/body-admin.md)
+- [BANA Beta handover](BANA_BETA_HANDOVER.md)

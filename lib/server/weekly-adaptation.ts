@@ -5,6 +5,7 @@ import { isProtected, mondayOf, ordered, overlaps, shiftDay, type Activity } fro
 import { unavailableSlots } from '../timelife';
 import { movementWindow, recoveryStatus } from '../wellness';
 import type { LifeClock } from './life-service';
+import { lockFor } from '../coach';
 
 export function findWorkoutMove(member: MemberState, sourceDay: string, sourceId: string, clock: LifeClock): WorkoutPreview | undefined {
   if (member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim()) return undefined;
@@ -12,7 +13,7 @@ export function findWorkoutMove(member: MemberState, sourceDay: string, sourceId
   const current = planFor(member, sourceDay, clock.today);
   const before = current.activities.find(item => item.id === sourceId);
   if (!baseline?.activities.some(item => item.id === sourceId && item.category === 'movement') || !before ||
-    before.completed || before.locked || isProtected(before) ||
+    before.completed || before.locked || isProtected(before) || lockFor(member, sourceDay, before, clock.at) ||
     member.life?.deferred?.some(item => !item.undone && item.sourceDay === sourceDay && item.before.id === sourceId)) return undefined;
   if (!before.skipped && sourceDay === clock.today && before.start < clock.minute && before.start + before.duration > clock.minute) return undefined;
   const end = shiftDay(mondayOf(sourceDay), 6);
@@ -23,6 +24,7 @@ export function findWorkoutMove(member: MemberState, sourceDay: string, sourceId
     const [open, close] = movementWindow(member, targetDay);
     const window = [Math.max(open, targetDay === clock.today ? clock.minute : 0), close] as const;
     const candidate = { ...before, skipped: false, window, id: `deferred-${sourceDay}-${sourceId}` };
+    if (lockFor(member, targetDay, candidate, clock.at)) continue;
     if (candidate.id.length > 80 || [...plan.activities, ...plan.habits].some(item => item.id === candidate.id)) continue;
     const blocked = [...plan.activities.filter(item => !item.skipped), ...unavailableSlots(member, targetDay, clock.today)];
     const target = placeFlexible([candidate], blocked)?.[0]?.after;
@@ -52,7 +54,8 @@ export function undoWorkoutMove(member: MemberState, id: string, clock: LifeCloc
   const to = planFor(member, move.targetDay, clock.today);
   const placed = to.activities.find(item => item.id === move.target.id);
   const original = from.activities.find(item => item.id === move.before.id);
-  if (!placed || !original || !sameActivity(placed, move.target) || !sameActivity(original, { ...move.before, skipped: true })) return undefined;
+  if (!placed || !original || lockFor(member, move.targetDay, placed, clock.at) || lockFor(member, move.sourceDay, original, clock.at) ||
+    !sameActivity(placed, move.target) || !sameActivity(original, { ...move.before, skipped: true })) return undefined;
   if (!move.before.skipped && move.sourceDay >= clock.today) {
     const occupied = [...from.activities.filter(item => item.id !== original.id && !item.skipped), ...unavailableSlots(member, move.sourceDay, clock.today)];
     if (occupied.some(item => overlaps(item, move.before)) || recoveryStatus(member, move.sourceDay) === 'rest' ||

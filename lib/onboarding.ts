@@ -1,7 +1,7 @@
 import { planFor, programBaseline, type MemberProfile, type MemberState } from './member-data';
 import { clock, isSleep, isWorkActivity, minutesOf, mondayOf, ordered, overlaps, progress, protectedSlots, shiftDay, weekdayOf, type Activity, type ContentId, type DayPlan } from './plan';
 import { confirmedMovementWindow, movementWindow, recoveryStatus } from './wellness';
-import { coachMode, weekFrozen } from './coach';
+import { coachMode, hasLocksInWeek } from './coach';
 
 export const blankProfile: MemberProfile = {
   goal: '', routine: '', workStart: '', workEnd: '', fixed: '', movement: '', meals: '', sleepStart: '', sleepEnd: '', limits: '',
@@ -112,8 +112,8 @@ export function attachProgram(member: MemberState, profile: MemberProfile, start
 
 export function stageProgramForDay(member: MemberState, day: string, today: string, at: number) {
   if (!member.profile || day < today || programBaseline(member, day) || hasUpcomingProgram(member, today)) return member;
-  // MANUAL members receive new weeks from their coach, and a locked week is never generated.
-  if (coachMode(member) === 'MANUAL' || weekFrozen(member, mondayOf(day), at)) return member;
+  // Weeks under human control are proposed for review instead of being staged implicitly.
+  if (coachMode(member) === 'MANUAL' || hasLocksInWeek(member, day, at)) return member;
   const start = nextProgramStart(member, today);
   return day >= start && mondayOf(day) === mondayOf(start) ? attachProgram(member, member.profile, start, today, at) : member;
 }

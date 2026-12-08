@@ -19,7 +19,7 @@ BMI is shown only for members aged 18 or over, as a reference. Nothing is inferr
 
 ## Photos and privacy
 
-- Uploads are re-encoded in the browser (≤ 1600 px, JPEG) and verified again on the server: JPEG structure and dimensions are checked and EXIF/XMP/ICC/comment segments are removed, so location and device data are dropped. 20 uploads per 10 minutes per member.
+- Uploads are re-encoded in the browser (≤ 1600 px, JPEG). The server bounds the multipart body, decodes and resizes only valid JPEGs, and writes new JPEG bytes with metadata and trailing input removed. Uploads and private reads are rate limited. Photo mutations and their audit events share a transaction.
 - Photos are never public. `/api/body/photo` requires an HMAC signature valid for 5 minutes **and** either the owner's session or an admin with access to that member whose member has enabled sharing. Every admin view is logged as `access.photo`. Responses are `private, no-store`.
 - Retention: a photo stays until the member replaces it for the same week and angle, deletes it, or the account is deleted (rows cascade). Photos and personal data are not used to train AI; the optional external BANA adapter receives only minimal schedule data and only after the member opts in.
 

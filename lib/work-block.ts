@@ -1,5 +1,5 @@
 import { applyProposal, placeFlexible, proposal, type ScheduleProposal } from './bana';
-import { recordSchedule } from './member-actions';
+import { recordSchedule, scheduleLock } from './member-actions';
 import { planFor, programBaseline, type MemberState } from './member-data';
 import { nextDayRestCarry, stageProgramForDay } from './onboarding';
 import { activityKinds, canEditActivity, isPending, isProtected, isSleep, isWorkActivity, minutesOf, ordered, overlaps, protectedSlots, validDay, type Activity, type ActivityKind, type DayPlan } from './plan';
@@ -25,6 +25,7 @@ export function saveWorkBlock(member: MemberState, day: string, today: string, m
   if (!result.draft) return { state: member, moved: [] };
   const breaks = plannedBreaks(scheduledMember, day, result.plan.activities, result.protectedBlocks, day === today ? minute : 0);
   result.draft.changes.push(...breaks.map(after => ({ after })));
+  if (scheduleLock(scheduledMember, result.draft, now)) return { state: member, error: 'Khung giờ này chạm lịch đã được người phụ trách khóa.' };
   const plan = { ...result.plan, activities: ordered([...result.plan.activities, ...breaks]) };
   if (plan.activities.length > 288) return { state: member, error: 'Lịch ngày này đã đầy. Hãy gộp hoặc xóa bớt một số mục.' };
   return { state: recordSchedule(scheduledMember, result.draft, plan, now), moved: result.moved, draft: result.draft };
@@ -35,7 +36,7 @@ export function workFrames(member: MemberState, day: string, activities: Activit
   return activities.filter(item => {
     const [, originalId] = /^(work-\d+)(?:-at-\d+)?$/.exec(item.id) ?? [];
     const original = originalId && baseline?.find(candidate => candidate.id === originalId);
-    return original && isPending(item) && !item.origin && item.kind === 'work' && !item.category &&
+    return original && isPending(item) && !item.adminLock && !item.origin && item.kind === 'work' && !item.category &&
       item.title === original.title && item.start >= original.start && item.start + item.duration <= original.start + original.duration &&
       (item.protection === 'fixed' || !item.locked);
   });

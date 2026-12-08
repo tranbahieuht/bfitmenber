@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { cookieName, findAccount } from '../../../../lib/server/accounts';
+import { cookieName, findAccount, limit } from '../../../../lib/server/accounts';
 import { accountRows } from '../../../../lib/server/account-storage';
 import { adminFromRequest, canAccessMember } from '../../../../lib/server/admin-auth';
 import { logEvent } from '../../../../lib/server/audit';
-import { readPhoto, validPhotoSignature } from '../../../../lib/server/body-photos';
+import { photoOwner, readPhoto, validPhotoSignature } from '../../../../lib/server/body-photos';
 import { withAccountStorage } from '../../../../lib/server/http';
 
 export const runtime = 'nodejs';
@@ -19,21 +19,29 @@ async function photoConsent(memberId: string) {
 const GETHandler = async (request: NextRequest) => {
   const params = request.nextUrl.searchParams;
   const id = params.get('id') ?? '';
-  if (!/^[0-9a-f-]{36}$/.test(id) || !await validPhotoSignature(id, Number(params.get('exp')), params.get('sig') ?? '')) return missing();
-  const photo = await readPhoto(id);
-  if (!photo) return missing();
+  const signature = params.get('sig') ?? '';
+  if (!/^[0-9a-f-]{36}$/.test(id) || !/^[\w-]{43}$/.test(signature)) return missing();
   const member = await findAccount(request.cookies.get(cookieName)?.value);
-  let allowed = member?.id === photo.memberId;
+  let admin: Awaited<ReturnType<typeof adminFromRequest>>;
+  if (!member) admin = await adminFromRequest(request);
+  if (!member && !admin) return missing();
+  if (!await limit(`photo:get:${member ? 'member' : 'admin'}:${member?.id ?? admin?.id}`, 160, 60_000) ||
+      !await validPhotoSignature(id, Number(params.get('exp')), signature)) return missing();
+  const owner = await photoOwner(id);
+  if (!owner) return missing();
+  let allowed = member?.id === owner;
   if (!allowed) {
-    const admin = await adminFromRequest(request);
-    allowed = Boolean(admin && await canAccessMember(admin, photo.memberId) && await photoConsent(photo.memberId));
+    admin ??= await adminFromRequest(request);
+    allowed = Boolean(admin && await canAccessMember(admin, owner) && await photoConsent(owner));
     if (admin) {
-      await logEvent({ memberId: photo.memberId, actor: admin.email, source: 'ADMIN', event: 'access.photo', outcome: allowed ? 'ok' : 'rejected',
+      await logEvent({ memberId: owner, actor: admin.email, source: 'ADMIN', event: 'access.photo', outcome: allowed ? 'ok' : 'rejected',
         summary: allowed ? 'Người phụ trách xem ảnh body đã được chia sẻ.' : 'Từ chối truy cập ảnh body.' });
     }
   }
   if (!allowed) return missing();
-  return new NextResponse(new Uint8Array(photo.bytes), { headers: {
+  const bytes = await readPhoto(id, owner);
+  if (!bytes) return missing();
+  return new NextResponse(new Uint8Array(bytes), { headers: {
     'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-store, max-age=0', 'X-Content-Type-Options': 'nosniff',
     'Content-Security-Policy': "default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin', 'Referrer-Policy': 'no-referrer',
   } });

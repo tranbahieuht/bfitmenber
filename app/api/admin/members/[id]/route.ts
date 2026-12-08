@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { programModes, lockScopes, restoreSnapshot, snapshotDays, supervised, stampLocks, type ProgramSnapshot } from '../../../../../lib/coach';
+import { programModes, lockScopes, supervised, type ProgramSnapshot } from '../../../../../lib/coach';
 import { lifeTimeZone } from '../../../../../lib/life-data';
-import { localDay, mondayOf } from '../../../../../lib/plan';
-import { addLock, adminSavePlans, decideProposal, draftProgram, removeLock, setMode } from '../../../../../lib/program-governance';
+import { localDay, localMinute, mondayOf } from '../../../../../lib/plan';
+import { addLock, adminSavePlans, decideProposal, draftProgram, removeLock, restoreProgramVersion, setMode } from '../../../../../lib/program-governance';
 import { recordWeight } from '../../../../../lib/body';
 import type { Admin } from '../../../../../lib/server/admin-auth';
 import { adminError, adminHeaders, guardAdmin } from '../../../../../lib/server/admin-http';
@@ -12,6 +12,7 @@ import { logEvent, type LogEntry, type VersionEntry } from '../../../../../lib/s
 import { dateSchema, plan as planSchema } from '../../../../../lib/server/member-schema';
 import { readJson, withAccountStorage } from '../../../../../lib/server/http';
 import type { MemberState } from '../../../../../lib/member-data';
+import { protectFutureMovement } from '../../../../../lib/server/life-service';
 
 export const runtime = 'nodejs';
 const revision = { expectedRevision: z.number().int().nonnegative() };
@@ -20,6 +21,7 @@ const days = z.record(dateSchema, planSchema).refine(value => Object.keys(value)
 const schema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('profile'), ...revision, name: z.string().trim().min(1).max(40), goal: z.string().trim().max(220),
     occupation: z.string().trim().max(220), movementLimits: z.string().trim().max(220), instructions: z.string().trim().max(600),
+    guidance: z.enum(['normal', 'lighter', 'rest']).optional(),
     heightCm: z.number().min(100).max(250).optional(), weightKg: z.number().min(25).max(350).multipleOf(0.1).optional() }),
   z.object({ action: z.literal('status'), status: z.enum(['active', 'locked']) }),
   z.object({ action: z.literal('invite') }),
@@ -59,7 +61,13 @@ async function stateChange(actor: Admin, record: MemberRecord, action: Exclude<A
       let next: MemberState = { ...state, name: action.name, life: { ...state.life, profile: life },
         ...(state.profile ? { profile: { ...state.profile, goal: action.goal } } : {}) };
       if (action.weightKg !== undefined && action.weightKg !== state.life?.profile?.weightKg) next = recordWeight(next, action.weightKg, now);
-      if (action.instructions !== (state.coach?.instructions ?? '')) next = { ...supervised(next, now), coach: { ...supervised(next, now).coach!, instructions: action.instructions || undefined, updatedAt: now } };
+      const guidance = action.guidance === undefined ? state.coach?.guidance : action.guidance === 'normal' ? undefined : action.guidance;
+      if (action.instructions !== (state.coach?.instructions ?? '') || guidance !== state.coach?.guidance) {
+        next = { ...next, coach: { ...supervised(next, now).coach!, instructions: action.instructions || undefined, guidance, updatedAt: now } };
+      }
+      if (guidance === 'rest' || action.movementLimits) {
+        next = protectFutureMovement(next, { today, minute: localMinute(lifeTimeZone(state.life), new Date(now)), at: now });
+      }
       return { state: next, logs: [admin({ event: 'member.profile', summary: 'Cập nhật thông tin thành viên và chỉ dẫn cho BANA.' })] };
     }
     case 'mode':
@@ -104,11 +112,10 @@ async function stateChange(actor: Admin, record: MemberRecord, action: Exclude<A
       const version = await readVersion(record.id, action.versionId);
       if (!version) return { issue: 'Không tìm thấy phiên bản.', status: 404 };
       const snapshot = version.before as ProgramSnapshot;
-      const touched = Object.keys(snapshot);
-      if (touched.some(day => day < today)) return { issue: 'Phiên bản này gồm ngày đã qua. Chỉ khôi phục được lịch từ hôm nay.' };
-      const before = snapshotDays(state, touched);
-      const next = stampLocks(restoreSnapshot(supervised(state, now), snapshot, now), now);
-      return { state: next, version: { actor: actor.email, source: 'ADMIN', reason: `Khôi phục phiên bản ${version.revision}: ${action.reason}`, before, after: snapshotDays(next, touched) },
+      const restored = restoreProgramVersion(state, snapshot, today, now);
+      if ('issue' in restored) return restored;
+      return { state: restored.state, warnings: restored.warnings,
+        version: { actor: actor.email, source: 'ADMIN', reason: `Khôi phục phiên bản ${version.revision}: ${action.reason}`, before: restored.before, after: restored.after },
         logs: [admin({ event: 'program.restore', summary: `Khôi phục chương trình về trước phiên bản ${version.revision}.` })] };
     }
   }

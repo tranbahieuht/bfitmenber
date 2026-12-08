@@ -2,6 +2,7 @@ import { planFor, type MemberState } from '../member-data';
 import { nextDayRestCarry } from '../onboarding';
 import { isProtected, overlaps, protectedSlots, shiftDay, type Activity } from '../plan';
 import { recoveryStatus } from '../wellness';
+import { dayFrozen } from '../coach';
 
 function sameSchedule(before: Activity, after: Activity) {
   return before.start === after.start && before.duration === after.duration && before.title === after.title &&
@@ -14,11 +15,12 @@ function stable(value?: object) {
   return value ? JSON.stringify(Object.entries(value).filter(([, entry]) => entry !== undefined).sort(([a], [b]) => a.localeCompare(b))) : '';
 }
 
-export function manualEditsAllowed(current: MemberState, incoming: MemberState, today: string) {
+export function manualEditsAllowed(current: MemberState, incoming: MemberState, today: string, now = Date.now()) {
   if (Object.keys(current.days).some(day => !incoming.days[day])) return false;
   for (const [day, plan] of Object.entries(incoming.days)) {
     const original = planFor(current, day, today);
     if (JSON.stringify(original) === JSON.stringify(plan)) continue;
+    if (dayFrozen(current, day, now) && plan.activities.length !== original.activities.length) return false;
     const nextById = new Map(plan.activities.map(item => [item.id, item]));
     const originalById = new Map(original.activities.map(item => [item.id, item]));
     for (const item of original.activities) {

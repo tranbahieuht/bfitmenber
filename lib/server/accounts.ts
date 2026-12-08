@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID, scrypt, timingSafeEqual } from 'no
 import type { NextRequest } from 'next/server';
 import { initialMember, type MemberAccount, type MemberState } from '../member-data';
 import { accountRows, accountTransaction, redeemPasswordReset, writeAccountState, type Receipt } from './account-storage';
-import { stampLocks } from '../coach';
+import { changedProgramDays, snapshotDays, stampLocks } from '../coach';
 import { writeLog, writeVersion, type LogEntry, type VersionEntry } from './audit';
 import { blockedAccess, parseIdentifier } from './identity';
 import { writeSummary } from './member-summary';
@@ -131,15 +131,24 @@ export interface StateEffects {
   version?: VersionEntry;
   // Admin writes do not count as member activity.
   admin?: boolean;
+  actor?: string;
 }
 
 // The single write path for Member state. The summary index, operational log and
 // programme version are written in the same transaction as the state revision.
-export function saveState(account: Pick<MemberAccount, 'id'>, expected: number, state: MemberState, receipt?: Receipt, effects: StateEffects = {}) {
+export function saveState(account: Pick<MemberAccount, 'id' | 'state'>, expected: number, state: MemberState, receipt?: Receipt, effects: StateEffects = {}) {
+  const days = effects.version ? [] : changedProgramDays(account.state, state);
+  const log = effects.logs?.find(entry => entry.outcome === 'ok');
+  const source = effects.admin ? 'ADMIN' : log?.source ?? (receipt?.action === 'bana.chat' ? 'BANA' : 'MEMBER');
+  const version = effects.version ?? (days.length ? {
+    actor: effects.actor ?? log?.actor ?? (source === 'BANA' ? 'BANA' : account.id),
+    source, reason: log?.summary ?? (source === 'BANA' ? 'BANA điều chỉnh lịch.' : 'Cập nhật lịch và hoạt động từ hồ sơ thành viên.'),
+    before: snapshotDays(account.state, days), after: snapshotDays(state, days),
+  } : undefined);
   return writeAccountState(account.id, expected, JSON.stringify(state), receipt, async query => {
     await writeSummary(query, account.id, state, !effects.admin);
     for (const entry of effects.logs ?? []) await writeLog(query, { memberId: account.id, ...entry });
-    if (effects.version) await writeVersion(query, account.id, effects.version);
+    if (version) await writeVersion(query, account.id, version);
   });
 }
 

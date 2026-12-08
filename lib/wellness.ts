@@ -41,11 +41,12 @@ export function energyEstimate(profile?: LifeProfile) {
 
 export function recoveryStatus(member: MemberState, day: string) {
   const check = member.life?.checkIns?.[day];
-  if (!check && !member.checkIns?.[day]) return 'unknown';
+  if (member.coach?.guidance === 'rest') return 'rest';
   const lowSleep = check?.sleepMinutes !== undefined && check.sleepMinutes < 360;
   if (lowSleep || (check?.energy ?? 3) <= 2 || (check?.sleepQuality ?? 3) <= 2 || check?.fatigue === 5 || member.checkIns?.[day] === 'tired') return 'rest';
-  if ((check?.stress ?? 3) >= 4 || check?.fatigue === 4 || (check?.programFit ?? 3) <= 2 || member.checkIns?.[day] === 'busy') return 'lighter';
-  return 'steady';
+  if (member.coach?.guidance === 'lighter' || (check?.stress ?? 3) >= 4 || check?.fatigue === 4 ||
+    (check?.programFit ?? 3) <= 2 || member.checkIns?.[day] === 'busy') return 'lighter';
+  return check || member.checkIns?.[day] ? 'steady' : 'unknown';
 }
 
 export function dailyEnergyRange(profile?: LifeProfile) {

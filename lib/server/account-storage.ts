@@ -92,6 +92,7 @@ let migrationFailedAt = 0;
 async function migrate(db: Remote) {
   const directory = join(process.cwd(), 'migrations');
   const files = readdirSync(directory).filter(file => /^\d+_[a-z_]+\.sql$/.test(file)).sort();
+  if (!files.length) throw new AccountStorageUnavailable();
   const applied = async (query: Remote | postgres.TransactionSql) => {
     const [ledger] = await query.unsafe<{ ready: boolean }[]>("SELECT to_regclass('bfit_member.schema_migrations') IS NOT NULL AS ready");
     if (!ledger?.ready) return new Set<string>();
@@ -121,14 +122,13 @@ function remote() {
 async function ready() {
   const db = remote();
   if (!db) return undefined;
-  if (!migrated && Date.now() - migrationFailedAt > 60_000) {
-    migrated = migrate(db).catch(error => {
-      // Never log the connection string or query values; the code and message are enough.
-      console.error('BFit Member: database migration failed', (error as { code?: string }).code ?? '', (error as Error).message);
-      migrated = undefined;
-      migrationFailedAt = Date.now();
-    });
-  }
+  if (!migrated && Date.now() - migrationFailedAt <= 60_000) throw new AccountStorageUnavailable();
+  migrated ??= migrate(db).catch(error => {
+    console.error('BFit Member: database migration failed', (error as { code?: string }).code ?? '');
+    migrated = undefined;
+    migrationFailedAt = Date.now();
+    throw new AccountStorageUnavailable();
+  });
   await migrated;
   return db;
 }
