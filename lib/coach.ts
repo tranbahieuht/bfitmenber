@@ -23,6 +23,7 @@ export interface CoachLock {
   day: string;
   activityId?: string;
   category?: Category;
+  singleDay?: boolean;
   until?: number;
   reason: string;
   at: number;
@@ -69,7 +70,7 @@ export function activeLocks(member: MemberState, now: number) {
 export function lockCovers(lock: CoachLock, day: string, activity?: Pick<Activity, 'id' | 'category'>) {
   if (lock.scope === 'week') return mondayOf(day) === lock.day;
   if (lock.scope === 'day') return lock.day === day;
-  if (lock.scope === 'group') return mondayOf(day) === lock.day && Boolean(activity?.category) && activity?.category === lock.category;
+  if (lock.scope === 'group') return (lock.singleDay ? day === lock.day : mondayOf(day) === lock.day) && activity?.category === lock.category;
   return lock.day === day && activity?.id === lock.activityId;
 }
 

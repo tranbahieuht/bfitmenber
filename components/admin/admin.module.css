@@ -106,3 +106,35 @@
   .week { grid-template-columns: repeat(7, 64px); overflow-x: auto; }
 }
 @media (max-width: 600px) { .input, .toolbar :is(input, select), .form :is(input, select, textarea), .editor :is(input, select, textarea) { font-size: 16px; } }
+.full { grid-column: 1 / -1; }
+.recordPanels { display: grid; gap: 16px; min-width: 0; }
+
+.recordDay {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid rgb(191 204 226 / 15%);
+  border-radius: 16px;
+  padding: clamp(12px, 2vw, 20px);
+  background: linear-gradient(145deg, rgb(191 204 226 / 6%), rgb(13 16 22 / 18%));
+}
+
+.recordDay + .recordDay { margin-block-start: 0; }
+.recordDay h3 { margin-top: 0; }
+.recordDay details, .programRead details { margin-block: 10px; }
+.recordTags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; }
+.recordTags span {
+  padding: 3px 8px;
+  border: 1px solid rgb(191 204 226 / 18%);
+  border-radius: 999px;
+  color: #c9d0df;
+  font-size: .75rem;
+}
+.recordTags span[data-tone='good'] { color: #b5d9bd; }
+.panel > summary, .recordDay summary, .programRead summary { cursor: pointer; font-weight: 650; }
+.panel[open] > summary { margin-block-end: 16px; }
+.programRead > details > summary { margin-block-end: 8px; }
+
+@media (max-width: 560px) {
+  .recordDay .list > li { flex-wrap: wrap; }
+  .recordTags { justify-content: flex-start; }
+}

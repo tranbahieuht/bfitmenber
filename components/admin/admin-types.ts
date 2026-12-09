@@ -3,7 +3,7 @@ import type { LogRow } from '../../lib/server/audit';
 
 export interface VersionRow { id: string; revision: number; actor: string; source: string; reason: string; at: number }
 export interface SharedPhoto { id: string; week: string; angle: 'front' | 'back'; at: number; size: number; url: string }
-export interface MemberDetail { member: AdminMemberView; versions: VersionRow[]; photos: SharedPhoto[] }
+export interface MemberDetail { member: AdminMemberView; versions: VersionRow[]; photos: SharedPhoto[]; sharePhotos: boolean }
 export type { LogRow };
 
 // Applies a PATCH to the member and returns either the fresh detail or a readable error.

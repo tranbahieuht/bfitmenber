@@ -11,7 +11,7 @@ export default async function Members({ searchParams }: { searchParams: Promise<
   const { loc } = await searchParams;
   const filter = filters.find(item => item === loc) ?? 'all';
   return <>
-    <Title title="Thành viên" detail="Tạo, tìm kiếm và quản lý tài khoản. Mật khẩu không bao giờ hiển thị cho quản trị viên." />
+    <Title title="Thành viên" detail="Tạo, tìm kiếm và quản lý tài khoản thành viên." />
     <MemberDirectory initial={await listMembers(admin)} initialFilter={filter} />
   </>;
 }

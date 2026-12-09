@@ -65,6 +65,9 @@ export interface ActivityDetail {
   intensity?: Intensity;
   restSeconds?: number;
   note?: string;
+  menu?: string;
+  calories?: number;
+  nutrients?: string;
 }
 
 // A lock applied by an admin. `prior` keeps the member's own lock state for release.
@@ -76,7 +79,8 @@ export interface AdminLockStamp {
 
 export function detailSummary(detail?: ActivityDetail) {
   if (!detail) return '';
-  return [detail.exercise, detail.sets && `${detail.sets} hiệp${detail.reps ? ` × ${detail.reps}` : ''}`,
+  return [detail.menu, detail.calories && `${detail.calories} kcal`, detail.nutrients,
+    detail.exercise, detail.sets ? `${detail.sets} hiệp${detail.reps ? ` × ${detail.reps}` : ''}` : detail.reps,
     detail.intensity && `Cường độ ${intensityLabels[detail.intensity].toLowerCase()}`,
     detail.restSeconds && `Nghỉ ${detail.restSeconds} giây`].filter(Boolean).join(' · ');
 }

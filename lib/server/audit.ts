@@ -64,7 +64,11 @@ export async function readLogs(filter: { memberId?: string; source?: LogSource; 
     clauses.push(`member_id IN (${filter.members.map((_, index) => `$${start + index + 1}`).join(',')})`);
   }
   values.push(Math.min(filter.limit ?? 50, 200));
-  const rows = await accountRows<LogRow>(`SELECT id, member_id, actor, source, event, outcome, summary, at FROM bfit_member.operational_log
-    ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''} ORDER BY at DESC LIMIT $${values.length}`, values);
-  return rows.map(row => ({ ...row, at: Number(row.at) }));
+  const rows = await accountRows<LogRow & { share_summary?: string }>(`SELECT l.id, l.member_id, l.actor, l.source, l.event, l.outcome, l.summary, l.at,
+    (SELECT s.summary FROM bfit_member.member_summaries s WHERE s.member_id = l.member_id) AS share_summary
+    FROM bfit_member.operational_log l ${clauses.length ? `WHERE ${clauses.join(' AND ')}` : ''} ORDER BY l.at DESC LIMIT $${values.length}`, values);
+  const accessEvents = new Set(['access.member', 'member.invite', 'member.reset', 'member.lock', 'member.unlock', 'member.create', 'consent.care', 'consent.photos']);
+  return rows.map(({ share_summary, ...row }) => ({ ...row, at: Number(row.at),
+    summary: !row.member_id || accessEvents.has(row.event) || share_summary && JSON.parse(share_summary).shareCare
+      ? row.summary : 'Nội dung riêng tư của thành viên.' }));
 }

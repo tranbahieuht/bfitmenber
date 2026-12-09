@@ -75,7 +75,7 @@ export function fixedSlots(value: string) {
 
 export function profileIssue(profile: MemberProfile, age?: number) {
   if (profile.hydrationMl !== undefined && (!Number.isInteger(profile.hydrationMl) || profile.hydrationMl < 1 || profile.hydrationMl > 10000)) {
-    return 'Nhập mục tiêu nước theo ml, hoặc để trống.';
+    return 'Nhập số mililít nguyên từ 1 đến 10.000 (ví dụ: 1,5 lít thì nhập 1500), hoặc để trống.';
   }
   const works = timing(profile.workStart, profile.workEnd);
   const sleep = timing(profile.sleepStart, profile.sleepEnd);

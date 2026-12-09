@@ -1,6 +1,6 @@
 import { dailyProgramBaseline, planFor, type MemberState } from './member-data';
 import { nextProgramStart, programContent, type ProgramOverview } from './onboarding';
-import { categories, formatDuration, isSleep, mondayOf, progress, weekdayOf, type Category, type DayPlan } from './plan';
+import { categories, detailSummary, formatDuration, isSleep, mondayOf, progress, weekdayOf, type Category, type DayPlan } from './plan';
 import { dailyEnergyRange, energyEstimate, mealGuidance, recoveryStatus, relaxationSuggestion, workoutStructure } from './wellness';
 
 const weekdays = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
@@ -104,8 +104,9 @@ export function programDay(member: MemberState, period: ProgramPeriod, day: stri
     const guidance: Record<Category, Guidance> = {
       nutrition: { title: 'Bữa ăn cân bằng', metric: water ?? 'Ăn đều · Bổ sung nước', steps: [
         'Kết hợp rau, thực phẩm giàu đạm và một phần tinh bột phù hợp với thói quen của bạn.',
-        mealGuidance(life, member.profile?.meals, { rotation: weekdayOf(day),
-          preparationMinutes: session?.duration }),
+        ...(activities.some(item => item.detail?.menu)
+          ? activities.filter(item => item.detail?.menu).map(item => `${item.title} · ${detailSummary(item.detail)}`)
+          : [mealGuidance(life, member.profile?.meals, { rotation: weekdayOf(day), preparationMinutes: session?.duration })]),
         ...(resting === undefined ? [] : [`Năng lượng lúc nghỉ ước tính khoảng ${localizedNumber.format(resting)} kcal mỗi ngày. Mức này dùng để tham khảo, còn nhu cầu cả ngày phụ thuộc hoạt động thực tế.`]),
         ...(daily ? [`Với mức vận động tự khai báo, nhu cầu duy trì ước tính vào khoảng ${localizedNumber.format(daily[0])}–${localizedNumber.format(daily[1])} kcal mỗi ngày.`] : []),
         water ? `Phân bổ mục tiêu ${water} trong các bữa và khoảng nghỉ theo hướng dẫn riêng của bạn.`
@@ -116,10 +117,11 @@ export function programDay(member: MemberState, period: ProgramPeriod, day: stri
         title: 'Ưu tiên nghỉ và phục hồi', metric: 'Dựa trên ghi nhận của bạn',
         steps: ['Giữ thời gian nghỉ đã lên lịch. Bạn có thể cập nhật cảm nhận hoặc giới hạn vận động trong hồ sơ.'],
       } : session ? {
-        title: session.content ? programContent[session.content].title : session.title,
+        title: session.detail?.exercise ?? (session.content ? programContent[session.content].title : session.title),
         metric: `${formatDuration(session.duration)} · ${session.content === 'strength-basic' ? 'Có kiểm soát' : session.id === 'strength' ? 'Vừa sức' : 'Nhịp nhẹ'}`,
-        steps: [...(session.content ? programContent[session.content].steps : []), ...workoutStructure(session.duration,
-          session.content === 'strength-basic' || session.content === 'bodyweight' || session.content === 'dumbbells' || session.content === 'gym-basic', life?.experience)],
+        steps: session.detail?.exercise ? [detailSummary(session.detail), ...(session.detail.note ? [session.detail.note] : [])]
+          : [...(session.content ? programContent[session.content].steps : []), ...workoutStructure(session.duration,
+            session.content === 'strength-basic' || session.content === 'bodyweight' || session.content === 'dumbbells' || session.content === 'gym-basic', life?.experience)],
         alternative: (session.content && programContent[session.content].alternative) || 'Chọn đi bộ nhẹ hoặc nghỉ nếu lịch thay đổi hoặc bạn cần phục hồi.',
       } : {
         title: tasks.length ? 'Khung vận động linh hoạt' : 'Nghỉ chủ động',

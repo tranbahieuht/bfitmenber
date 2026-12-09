@@ -71,12 +71,15 @@ export async function verifyMember(identifier: string, password: string) {
 export async function startSession(member: { id: string; verifier: string }) {
   const token = randomBytes(32).toString('base64url');
   const now = Date.now();
-  await accountRows('DELETE FROM bfit_member.sessions WHERE expires <= $1', [now]);
-  const sessions = await accountRows(`INSERT INTO bfit_member.sessions (digest, member_id, expires)
-    SELECT $1, member_id, $2 FROM (SELECT m.id AS member_id FROM bfit_member.members m WHERE m.id = $3 AND m.verifier = $4
-      AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND ${blockedAccess()}) FOR UPDATE OF m) verified
-    RETURNING digest`, [digest(token), now + sessionSeconds * 1000, member.id, member.verifier]);
-  return sessions.length ? token : undefined;
+  return accountTransaction(async query => {
+    await query('DELETE FROM bfit_member.sessions WHERE expires <= $1', [now]);
+    const [verified] = await query<{ state: string }>(`SELECT m.state FROM bfit_member.members m WHERE m.id = $1 AND m.verifier = $2
+      AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND ${blockedAccess()}) FOR UPDATE OF m`, [member.id, member.verifier]);
+    if (!verified) return undefined;
+    await query('INSERT INTO bfit_member.sessions (digest, member_id, expires) VALUES ($1,$2,$3)', [digest(token), member.id, now + sessionSeconds * 1000]);
+    await writeSummary(query, member.id, { ...initialMember, ...JSON.parse(verified.state) });
+    return token;
+  });
 }
 
 export async function allowResetAttempt(action: 'request' | 'redeem', key: string) {
@@ -131,6 +134,7 @@ export interface StateEffects {
   version?: VersionEntry;
   // Admin writes do not count as member activity.
   admin?: boolean;
+  adminId?: string;
   actor?: string;
 }
 
@@ -149,7 +153,7 @@ export function saveState(account: Pick<MemberAccount, 'id' | 'state'>, expected
     await writeSummary(query, account.id, state, !effects.admin);
     for (const entry of effects.logs ?? []) await writeLog(query, { memberId: account.id, ...entry });
     if (version) await writeVersion(query, account.id, version);
-  });
+  }, effects.adminId);
 }
 
 export async function changeMemberEmail(memberId: string, email: string) {
