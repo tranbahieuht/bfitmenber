@@ -5,7 +5,7 @@ import { defaultNoticePreferences, noticeGroups } from '../lib/life-notices';
 import type { MemberState } from '../lib/member-data';
 import { deleteMemberAccount, lifeCommand, navigateMember } from '../lib/member-store';
 import { clock, minutesOf } from '../lib/plan';
-import { GlassButton } from './glass';
+import { Button } from './ui';
 import styles from './life-settings.module.css';
 
 type Choice = readonly [string, string];
@@ -48,7 +48,7 @@ const noticeLabels = { workload: 'Công việc và bữa ăn', recovery: 'Nghỉ
   schedule: 'Lịch thay đổi', weekly: 'Chương trình tuần' };
 
 export function LifePanel({ title, children, initialOpen }: { title: string; children: ReactNode; initialOpen?: boolean }) {
-  return <details className={`glass-surface ${styles.panel}`} open={initialOpen}><summary>{title}<ChevronDown size={16} aria-hidden="true" /></summary>
+  return <details className={`card ${styles.panel}`} open={initialOpen}><summary>{title}<ChevronDown size={16} aria-hidden="true" /></summary>
     <div className={styles.panelContent}>{children}</div>
   </details>;
 }
@@ -115,8 +115,8 @@ function ProfileEditor({ member }: { member: MemberState }) {
       </fieldset>)}
       <label className={styles.toggle}><input type="checkbox" name="estimate" defaultChecked={profile?.energyEstimate} />
         Tôi là người trưởng thành khỏe mạnh và muốn xem ước tính năng lượng lúc nghỉ.</label>
-      <div className={styles.actions}><GlassButton className="button-bright" type="submit" disabled={busy}>Lưu dinh dưỡng và nhịp sống</GlassButton>
-        <a className="glass-button" href="#bat-dau">Giờ làm, ăn và ngủ</a></div>
+      <div className={styles.actions}><Button className="btn-primary" type="submit" disabled={busy}>Lưu dinh dưỡng và nhịp sống</Button>
+        <a className="btn" href="#bat-dau">Giờ làm, ăn và ngủ</a></div>
     </form>
     {output}
   </LifePanel>;
@@ -149,14 +149,14 @@ export function LifeCheckIn({ member, today }: { member: MemberState; today: str
       </label>)}
         <label>Thời lượng ngủ (giờ)<input name="sleepMinutes" type="number" min="0" max="24" step=".25" defaultValue={latest?.sleepMinutes === undefined ? '' : latest.sleepMinutes / 60} /></label>
       </div>
-      <GlassButton type="submit" disabled={busy}>Lưu ghi nhận</GlassButton>
+      <Button type="submit" disabled={busy}>Lưu ghi nhận</Button>
     </form>
     <details className={styles.more}>
       <summary>Bữa đã ăn <ChevronDown size={15} aria-hidden="true" /></summary>
       {meals.length > 0 && <ul className={styles.items}>{meals.map(meal => <li className={styles.item} key={meal.id}>
         <span><strong>{mealLabels[meal.kind]}</strong><small>{meal.text}</small></span>
-        <div className={styles.actions}><GlassButton disabled={busy} aria-label={`Xóa ghi nhận ${mealLabels[meal.kind]}`}
-          onClick={() => void save({ type: 'meal.delete', day: today, id: meal.id }, 'Đã xóa ghi nhận bữa ăn.')}><Trash2 size={14} aria-hidden="true" /></GlassButton></div>
+        <div className={styles.actions}><Button disabled={busy} aria-label={`Xóa ghi nhận ${mealLabels[meal.kind]}`}
+          onClick={() => void save({ type: 'meal.delete', day: today, id: meal.id }, 'Đã xóa ghi nhận bữa ăn.')}><Trash2 size={14} aria-hidden="true" /></Button></div>
       </li>)}</ul>}
       <form className={styles.form} onSubmit={async event => {
         event.preventDefault();
@@ -168,7 +168,7 @@ export function LifeCheckIn({ member, today }: { member: MemberState; today: str
         <div className={styles.fields}><label>Bữa<select name="kind" defaultValue="lunch">
           {mealKinds.map(kind => <option key={kind} value={kind}>{mealLabels[kind]}</option>)}</select></label>
           <label>Món đã ăn<input name="text" required maxLength={220} /></label></div>
-        <GlassButton type="submit" disabled={busy}>Lưu bữa ăn</GlassButton>
+        <Button type="submit" disabled={busy}>Lưu bữa ăn</Button>
       </form>
     </details>
     {output}
@@ -197,10 +197,10 @@ export function LifeSettings({ member, section }: { member: MemberState; section
         onChange={event => void save({ type: 'learning', enabled: event.target.checked })} />Dùng lịch sử thực hiện để gợi ý giờ tập</label>
       <ul className={styles.items}>{member.life?.memories?.map(item => <li className={styles.item} key={item.id}>
         <span><strong>{item.value}</strong><small>{kinds[item.kind]} · {item.active ? 'Đang dùng' : 'Đã tắt'}{item.until ? ` · Đến ${item.until}` : ''}</small></span>
-        <div className={styles.actions}><GlassButton onClick={() => setEditing(item.id)}>Sửa</GlassButton>
-          <GlassButton disabled={busy} aria-label={`Xóa ghi nhớ ${item.value}`} onClick={async () => {
+        <div className={styles.actions}><Button onClick={() => setEditing(item.id)}>Sửa</Button>
+          <Button disabled={busy} aria-label={`Xóa ghi nhớ ${item.value}`} onClick={async () => {
             if (await save({ type: 'memory.delete', id: item.id }) && editing === item.id) setEditing(undefined);
-          }}><Trash2 size={14} aria-hidden="true" /></GlassButton></div>
+          }}><Trash2 size={14} aria-hidden="true" /></Button></div>
       </li>)}</ul>
       <form className={styles.form} key={editingMemory?.id ?? 'new'} onSubmit={async event => {
         event.preventDefault();
@@ -221,8 +221,8 @@ export function LifeSettings({ member, section }: { member: MemberState; section
           <label>Ngày hết hiệu lực<input name="until" type="date" defaultValue={editingMemory?.until} /></label>
         </div>
         <label className={styles.toggle}><input type="checkbox" name="active" defaultChecked={editingMemory?.active ?? true} />Đang dùng</label>
-        <div className={styles.actions}><GlassButton type="submit" disabled={busy}>{editingMemory ? 'Lưu ghi nhớ' : 'Thêm ghi nhớ'}</GlassButton>
-          {editingMemory && <GlassButton onClick={() => setEditing(undefined)}>Hủy</GlassButton>}</div>
+        <div className={styles.actions}><Button type="submit" disabled={busy}>{editingMemory ? 'Lưu ghi nhớ' : 'Thêm ghi nhớ'}</Button>
+          {editingMemory && <Button onClick={() => setEditing(undefined)}>Hủy</Button>}</div>
       </form>
       {output}
     </LifePanel>}
@@ -243,7 +243,7 @@ export function LifeSettings({ member, section }: { member: MemberState; section
           <label>Tắt nhắc từ<input type="time" name="quietStart" required defaultValue={clock(preferences.quietStart)} /></label>
           <label>Tắt nhắc đến<input type="time" name="quietEnd" required defaultValue={clock(preferences.quietEnd)} /></label>
         </div>
-        <GlassButton type="submit" disabled={busy}>Lưu tùy chọn nhắc</GlassButton>
+        <Button type="submit" disabled={busy}>Lưu tùy chọn nhắc</Button>
       </form>
       {output}
     </LifePanel>
@@ -264,7 +264,7 @@ export function LifeSettings({ member, section }: { member: MemberState; section
         <p>Thao tác này xóa tài khoản và dữ liệu cá nhân trong BFit Member.</p>
         <label>Mật khẩu<input type="password" name="password" autoComplete="current-password" required maxLength={128} /></label>
         <label className={styles.toggle}><input type="checkbox" name="confirmed" required />Tôi xác nhận xóa tài khoản.</label>
-        <GlassButton type="submit" disabled={deleting}>Xác nhận xóa tài khoản</GlassButton>
+        <Button type="submit" disabled={deleting}>Xác nhận xóa tài khoản</Button>
         {deleteError && <p role="alert">{deleteError}</p>}
       </form>
     </LifePanel></>}

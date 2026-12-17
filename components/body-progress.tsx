@@ -1,12 +1,12 @@
 'use client';
 
-import { ArrowLeftRight, ChevronDown, Plus, Sparkles, X } from 'lucide-react';
+import { ArrowLeftRight, ChevronDown, Plus, Lightbulb, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { angles, bodySummary, bodyWeek, formatWeek, photoLabels, weekNumber, weightsInRange, type PhotoAngle } from '../lib/body';
 import { loadPhotos, removePhoto, uploadPhoto, type TimelinePhoto } from '../lib/body-client';
 import type { MemberState } from '../lib/member-data';
 import { lifeCommand } from '../lib/member-store';
-import { GlassButton, GlassSurface } from './glass';
+import { Button, Card } from './ui';
 import { PhotoSlot, PhotoTips } from './photo-slot';
 import styles from './body.module.css';
 
@@ -100,11 +100,11 @@ export function Compare({ photos, onClose }: { photos: TimelinePhoto[]; onClose:
   const [first, setFirst] = useState(weeks[0]);
   const [second, setSecond] = useState(weeks.at(-1)!);
   const pick = (week: string) => photos.find(photo => photo.week === week && photo.angle === angle);
-  return <GlassSurface className={styles.compare} aria-labelledby="compare-title">
+  return <Card className={styles.compare} aria-labelledby="compare-title">
     <header><h3 id="compare-title">So sánh</h3>
       <div className="agenda-filter" role="group" aria-label="Góc chụp">{angles.map(value =>
         <button type="button" key={value} aria-pressed={angle === value} onClick={() => setAngle(value)}>{photoLabels[value]}</button>)}</div>
-      <GlassButton aria-label="Đóng so sánh" onClick={onClose}><X size={16} /></GlassButton></header>
+      <Button aria-label="Đóng so sánh" onClick={onClose}><X size={16} /></Button></header>
     <div className={styles.compareGrid}>{[[first, setFirst], [second, setSecond]].map(([week, set], index) => {
       const photo = pick(week as string);
       return <figure key={index}>
@@ -115,7 +115,7 @@ export function Compare({ photos, onClose }: { photos: TimelinePhoto[]; onClose:
           : <p className={styles.empty}>Tuần này chưa có ảnh {photoLabels[angle].toLowerCase()}.</p>}</div>
       </figure>;
     })}</div>
-  </GlassSurface>;
+  </Card>;
 }
 
 function CheckInDialog({ member, onClose, timeline }: { member: MemberState; onClose: () => void; timeline: ReturnType<typeof usePhotoTimeline> }) {
@@ -164,9 +164,9 @@ function CheckInDialog({ member, onClose, timeline }: { member: MemberState; onC
     onCancel={event => { if (dirty && !window.confirm('Bạn có thay đổi chưa lưu. Đóng mà không lưu?')) event.preventDefault(); }}>
     <form className={styles.sheet} onSubmit={save} onInput={() => setDirty(true)}>
       <header><div><p className={styles.kicker}>Tuần {formatWeek(week)}</p><h2 id="checkin-title">Cập nhật tiến trình</h2></div>
-        <GlassButton aria-label="Đóng" onClick={() => {
+        <Button aria-label="Đóng" onClick={() => {
           if (!dirty || window.confirm('Bạn có thay đổi chưa lưu. Đóng mà không lưu?')) dialog.current?.close();
-        }}><X size={18} /></GlassButton></header>
+        }}><X size={18} /></Button></header>
       <label className={styles.weightField}>Cân nặng hiện tại
         <span><input name="weightKg" inputMode="decimal" placeholder={kg(member.life?.profile?.weightKg)} defaultValue={current?.weightKg ?? ''} /> kg</span>
       </label>
@@ -183,7 +183,7 @@ function CheckInDialog({ member, onClose, timeline }: { member: MemberState; onC
       <label>Ghi chú cá nhân<textarea name="note" rows={2} maxLength={220} defaultValue={current?.note} /></label>
       <p className={styles.hint}>Mỗi mục đều có thể lưu riêng. Cập nhật lại trong tuần sẽ thay bản ghi của tuần này.</p>
       {result && <p role={result.failed ? 'alert' : 'status'} className={result.failed ? 'form-error' : styles.saved}>{result.text}</p>}
-      <GlassButton type="submit" className="button-bright" disabled={saving}>{saving ? 'Đang lưu…' : 'Lưu tiến trình'}</GlassButton>
+      <Button type="submit" className="btn-primary" disabled={saving}>{saving ? 'Đang lưu…' : 'Lưu tiến trình'}</Button>
     </form>
   </dialog>;
 }
@@ -200,16 +200,16 @@ export function BodyProgress({ member, today }: { member: MemberState; today: st
   const review = latest?.review ?? Object.values(member.body?.weeks ?? {}).filter(entry => entry.review).sort((a, b) => b.at - a.at)[0]?.review;
   const weeks = [...new Set(timeline.photos?.map(photo => photo.week))].sort().reverse();
   return <div className={styles.progress}>
-    <GlassSurface className={styles.hero} aria-labelledby="body-week">
+    <Card className={styles.hero} aria-labelledby="body-week">
       <div>
         <p className={styles.kicker}>Tuần {weekNumber(member, week)} · {formatWeek(week)}</p>
         <h2 id="body-week">{latest ? 'Đã cập nhật tuần này' : 'Tuần này của bạn'}</h2>
-        {review && <p className={styles.insight}><Sparkles size={16} aria-hidden="true" />{review.findings[0]}</p>}
+        {review && <p className={styles.insight}><Lightbulb size={16} aria-hidden="true" />{review.findings[0]}</p>}
       </div>
-      <GlassButton className="button-bright" onClick={() => setOpen(true)}><Plus size={16} aria-hidden="true" />Cập nhật tiến trình tuần này</GlassButton>
-    </GlassSurface>
+      <Button className="btn-primary" onClick={() => setOpen(true)}><Plus size={16} aria-hidden="true" />Cập nhật tiến trình tuần này</Button>
+    </Card>
 
-    <GlassSurface className={styles.card} aria-labelledby="weight-title">
+    <Card className={styles.card} aria-labelledby="weight-title">
       <header>
         <h2 id="weight-title">Cân nặng</h2>
         <div className="agenda-filter" role="group" aria-label="Khoảng thời gian">
@@ -232,12 +232,12 @@ export function BodyProgress({ member, today }: { member: MemberState; today: st
           </tr>)}</tbody></table>
       </details>}
       <p className={styles.hint}>Thay đổi được so với mục tiêu riêng của bạn, không phải mọi thay đổi cân nặng đều là đích đến.</p>
-    </GlassSurface>
+    </Card>
 
-    <GlassSurface className={styles.card} aria-labelledby="timeline-title">
+    <Card className={styles.card} aria-labelledby="timeline-title">
       <header>
         <h2 id="timeline-title">Body Timeline</h2>
-        {weeks.length > 1 && <GlassButton onClick={() => setComparing(!comparing)} aria-pressed={comparing}><ArrowLeftRight size={15} aria-hidden="true" />So sánh hai tuần</GlassButton>}
+        {weeks.length > 1 && <Button onClick={() => setComparing(!comparing)} aria-pressed={comparing}><ArrowLeftRight size={15} aria-hidden="true" />So sánh hai tuần</Button>}
       </header>
       {comparing && timeline.photos && <Compare photos={timeline.photos} onClose={() => setComparing(false)} />}
       {timeline.photos === undefined ? timeline.error ? <p className="form-error" role="alert">{timeline.error}</p>
@@ -250,7 +250,7 @@ export function BodyProgress({ member, today }: { member: MemberState; today: st
               : <i key={angle} aria-label={`Chưa có ảnh ${photoLabels[angle].toLowerCase()}`} />;
           })}</div>
         </li>)}</ol> : <p className={styles.empty}>Chưa có ảnh. Ảnh mặt trước và mặt sau mỗi tuần sẽ xếp thành dòng thời gian tại đây.</p>}
-    </GlassSurface>
+    </Card>
     {open && <CheckInDialog member={member} timeline={timeline} onClose={() => setOpen(false)} />}
   </div>;
 }

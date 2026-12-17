@@ -27,14 +27,14 @@ export function ReviewQueue({ members }: { members: MemberRow[] }) {
     return tasks;
   }).sort((a, b) => a.priority - b.priority || (a.at ?? 0) - (b.at ?? 0));
 
-  const item = (task: typeof tasks[number]) => <li key={task.href + task.action}>
+  const item = (task: typeof tasks[number]) => <li key={task.href + task.action} data-priority={task.priority}>
     <Link prefetch={false} href={task.href}>
       <strong>{task.member}</strong>
       <span>{task.title}{Boolean(task.at) && <small>{task.priority === 3 ? 'Hoạt động gần nhất · ' : ''}{formatAt(task.at)}</small>}</span>
       <b>{task.action} <span aria-hidden="true">→</span></b>
     </Link>
   </li>;
-  return <section className={`glass-surface ${styles.panel}`}>
+  return <section className={`card ${styles.panel}`}>
     <header><h2>Việc cần xử lý · {tasks.length}</h2><Link href="/admin/members">Tất cả thành viên</Link></header>
     {tasks.length ? <ul className={styles.queue}>{tasks.slice(0, 8).map(item)}</ul>
       : <p className={styles.empty}>Đã xử lý hết các đề xuất và yêu cầu hiện có.</p>}

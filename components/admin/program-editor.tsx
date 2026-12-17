@@ -9,7 +9,7 @@ import {
   categories, clock, formatDay, intensities, intensityLabels, mondayOf, ordered, shiftDay,
   type Activity, type ActivityIcon, type Category, type DayPlan, type Intensity,
 } from '../../lib/plan';
-import { GlassButton } from '../glass';
+import { Button } from '../ui';
 import type { Patch } from './admin-types';
 import styles from './admin.module.css';
 
@@ -132,9 +132,9 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
   return <div className={styles.editor}>
     {seed && <p className={styles.muted}>{seedLabel}</p>}
     <div className={styles.toolbar}>
-      <GlassButton onClick={() => { setMonday(shiftDay(monday, -7)); setDay(shiftDay(day, -7)); }} disabled={Boolean(seed)} aria-label="Tuần trước">‹</GlassButton>
+      <Button onClick={() => { setMonday(shiftDay(monday, -7)); setDay(shiftDay(day, -7)); }} disabled={Boolean(seed)} aria-label="Tuần trước">‹</Button>
       <strong>Tuần {formatDay(monday)} – {formatDay(shiftDay(monday, 6))}</strong>
-      <GlassButton onClick={() => { setMonday(shiftDay(monday, 7)); setDay(shiftDay(day, 7)); }} disabled={Boolean(seed)} aria-label="Tuần sau">›</GlassButton>
+      <Button onClick={() => { setMonday(shiftDay(monday, 7)); setDay(shiftDay(day, 7)); }} disabled={Boolean(seed)} aria-label="Tuần sau">›</Button>
     </div>
     <div className={styles.week} role="group" aria-label="Chọn ngày">
       {days.map((value, index) => <button key={value} type="button" aria-pressed={value === day} data-changed={changedDays.includes(value)}
@@ -165,14 +165,14 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
             {categories.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
           </select></label>
           <div className={styles.rowActions}>
-            <GlassButton onClick={() => setOpen(open === item.id ? undefined : item.id)} aria-expanded={open === item.id}>Chi tiết</GlassButton>
+            <Button onClick={() => setOpen(open === item.id ? undefined : item.id)} aria-expanded={open === item.id}>Chi tiết</Button>
             {!past && !seed && lock && lock.scope !== 'activity' && <span className={styles.muted} title="Mở ở mục Khóa chương trình">{lockScopeLabels[lock.scope]}</span>}
-            {!past && !seed && (!item.adminLock || lock?.scope === 'activity') && <GlassButton onClick={() => lockActivity(item)} disabled={busy || dirty}
+            {!past && !seed && (!item.adminLock || lock?.scope === 'activity') && <Button onClick={() => lockActivity(item)} disabled={busy || dirty}
               title={dirty ? 'Lưu thay đổi trước khi khóa' : item.adminLock ? 'Mở khóa' : 'Khóa, BANA không được thay đổi'}
               aria-label={item.adminLock ? `Mở khóa ${item.title}` : `Khóa ${item.title}`}>
-              {item.adminLock ? <Lock size={14} /> : <LockOpen size={14} />}</GlassButton>}
-            {!past && !sleep && !item.completed && <GlassButton onClick={() => edit({ ...plan, activities: plan.activities.filter(entry => entry.id !== item.id) })}
-              aria-label={`Xóa ${item.title}`}><Trash2 size={14} /></GlassButton>}
+              {item.adminLock ? <Lock size={14} /> : <LockOpen size={14} />}</Button>}
+            {!past && !sleep && !item.completed && <Button onClick={() => edit({ ...plan, activities: plan.activities.filter(entry => entry.id !== item.id) })}
+              aria-label={`Xóa ${item.title}`}><Trash2 size={14} /></Button>}
           </div>
           {open === item.id && <div className={styles.rowMore}>
             {item.category === 'movement' && <>
@@ -206,7 +206,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
       {!plan.activities.some(item => item.category && item.origin !== 'member') && <p className={styles.empty}>Ngày này chưa có hoạt động chăm sóc.</p>}
     </div>
     {!past && <div className={styles.actions}>
-      <GlassButton onClick={add}><Plus size={14} aria-hidden="true" />Thêm hoạt động</GlassButton>
+      <Button onClick={add}><Plus size={14} aria-hidden="true" />Thêm hoạt động</Button>
       {!seed && <label className={styles.muted}>Khóa mới hết hạn lúc (tùy chọn) <input className={styles.input} type="datetime-local" value={lockUntil} onChange={event => setLockUntil(event.target.value)} /></label>}
     </div>}
     <section className={styles.form} aria-label="Thói quen">
@@ -218,10 +218,10 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
           onChange={event => edit({ ...plan, habits: plan.habits.map(entry => entry.id === habit.id ? { ...entry, category: event.target.value as Category } : entry) })}>
           {categories.map(entry => <option key={entry.id} value={entry.id}>{entry.name}</option>)}
         </select>
-        {!past && !habit.completed && <GlassButton onClick={() => edit({ ...plan, habits: plan.habits.filter(entry => entry.id !== habit.id) })} aria-label={`Bỏ ${habit.title}`}><Trash2 size={14} /></GlassButton>}
+        {!past && !habit.completed && <Button onClick={() => edit({ ...plan, habits: plan.habits.filter(entry => entry.id !== habit.id) })} aria-label={`Bỏ ${habit.title}`}><Trash2 size={14} /></Button>}
       </div>)}
-      {!past && <div><GlassButton onClick={() => edit({ ...plan, habits: [...plan.habits, { id: `coach-${crypto.randomUUID().slice(0, 13)}`, title: 'Uống đủ nước', category: 'nutrition', completed: false }] })}>
-        <Plus size={14} aria-hidden="true" />Thêm thói quen</GlassButton></div>}
+      {!past && <div><Button onClick={() => edit({ ...plan, habits: [...plan.habits, { id: `coach-${crypto.randomUUID().slice(0, 13)}`, title: 'Uống đủ nước', category: 'nutrition', completed: false }] })}>
+        <Plus size={14} aria-hidden="true" />Thêm thói quen</Button></div>}
     </section>
 
     {changedDays.length > 0 && <section className={styles.form} aria-label="Xem trước">
@@ -233,12 +233,12 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
       {warnings.length > 0 && <ul className={styles.checks} data-tone="warn">{warnings.map(text => <li key={text}>{text}</li>)}</ul>}
       <label>Lý do thay đổi (ghi vào lịch sử phiên bản)<input value={reason} maxLength={300} onChange={event => setReason(event.target.value)} required /></label>
       <div className={styles.actions}>
-        <GlassButton className="button-bright" disabled={busy || conflict || errors.length > 0} onClick={save}>
-          {busy ? 'Đang lưu…' : seed ? 'Duyệt bản đã chỉnh' : 'Lưu và đồng bộ cho thành viên'}</GlassButton>
-        <GlassButton disabled={busy} onClick={() => {
+        <Button className="btn-primary" disabled={busy || conflict || errors.length > 0} onClick={save}>
+          {busy ? 'Đang lưu…' : seed ? 'Duyệt bản đã chỉnh' : 'Lưu và đồng bộ cho thành viên'}</Button>
+        <Button disabled={busy} onClick={() => {
           if (!seed && !window.confirm('Bỏ mọi thay đổi chưa lưu?')) return;
           setDraft({}); setReason(''); if (seed) void onSeedDone?.();
-        }}>{seed ? 'Đóng' : 'Bỏ thay đổi'}</GlassButton>
+        }}>{seed ? 'Đóng' : 'Bỏ thay đổi'}</Button>
       </div>
     </section>}
     {message && <div>

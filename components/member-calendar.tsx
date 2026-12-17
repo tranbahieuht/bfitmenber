@@ -1,11 +1,11 @@
-import { BriefcaseBusiness, ChevronDown, RotateCcw, Sparkles } from 'lucide-react';
+import { BriefcaseBusiness, ChevronDown, MessageCircle, RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { CoachProposal } from '../lib/coach';
 import type { ChangeRecord } from '../lib/member-data';
 import type { ActivityFeedback } from '../lib/life-data';
 import { activityKind, canEditActivity, clock, minutesOf, validDay, type Activity, type ActivityDraft, type Habit } from '../lib/plan';
 import { usesWorkBlock, type WorkBlock } from '../lib/work-block';
-import { GlassButton, GlassSurface } from './glass';
+import { Button, Card } from './ui';
 import { TaskList } from './member-details';
 import { NextActivity } from './next-activity';
 import styles from './member-calendar.module.css';
@@ -81,7 +81,7 @@ function ScheduleEditor({ activity, allowAdjustment, manualReview, onSave, onSav
     }
   }
 
-  return <GlassSurface className={styles.entry} aria-labelledby="schedule-editor-title">
+  return <Card className={styles.entry} aria-labelledby="schedule-editor-title">
     <h2 id="schedule-editor-title"><BriefcaseBusiness size={19} aria-hidden="true" />
       {activity ? optimize ? 'Sửa công việc' : 'Sửa hoạt động' : 'Thêm công việc'}
     </h2>
@@ -97,18 +97,18 @@ function ScheduleEditor({ activity, allowAdjustment, manualReview, onSave, onSav
         }} /></label>
       <label>Đến giờ<input ref={endField} name="end" type="time" required readOnly={Boolean(activity?.content)} defaultValue={activity ? clock(activity.start + activity.duration) : undefined} /></label>
       <div className={styles.formActions}>
-        {activity && <GlassButton onClick={onClose} disabled={busy}>Hủy</GlassButton>}
-        <GlassButton className="button-bright" type="submit" disabled={busy}>
-          {optimize && <Sparkles size={15} aria-hidden="true" />}
+        {activity && <Button onClick={onClose} disabled={busy}>Hủy</Button>}
+        <Button className="btn-primary" type="submit" disabled={busy}>
+          
           {busy ? 'Đang lưu…' : manualReview && optimize ? 'Gửi người phụ trách duyệt' : optimize ? 'Lưu và xếp lịch' : 'Lưu thay đổi'}
-        </GlassButton>
+        </Button>
       </div>
       {activity?.window && <p className={styles.hint}>Khung linh hoạt từ {clock(activity.window[0])} đến {clock(activity.window[1])}.
         {activity.content && ` Giữ nguyên thời lượng ${activity.duration} phút.`}</p>}
       {manualReview && <p className={styles.hint}>Người phụ trách cần duyệt trước khi lịch thay đổi.</p>}
       {error && <p className={styles.error} role="alert">{error}</p>}
     </form>
-  </GlassSurface>;
+  </Card>;
 }
 
 export function MemberCalendar({ day, today, activities, habits, availability, changed, minute, history, pendingReviews, manualReview, hasUndo, editId, feedback, onFeedback, onDay, onToggle, onUndo,
@@ -123,7 +123,7 @@ export function MemberCalendar({ day, today, activities, habits, availability, c
     <header className={styles.heading}>
       <h1 className="page-title">Lịch trình</h1>
       <div className={styles.dateControls}>
-        {day !== today && <GlassButton onClick={() => onDay(today)}>Hôm nay</GlassButton>}
+        {day !== today && <Button onClick={() => onDay(today)}>Hôm nay</Button>}
         <label><span className="sr-only">Ngày trong lịch trình</span>
           <input type="date" value={day} onChange={event => { if (validDay(event.target.value)) onDay(event.target.value); }} />
         </label>
@@ -145,11 +145,11 @@ export function MemberCalendar({ day, today, activities, habits, availability, c
         onToggle={onToggle} onRemove={onRemove} onEdit={setEditor} onLock={onLock} onSkip={onSkip} feedback={feedback} onFeedback={onFeedback} />
     </div>
     <div className={styles.actions}>
-      <a className="glass-button" href={`#bana?ngay=${day}`}><Sparkles size={15} aria-hidden="true" /> Hỏi BANA</a>
-      {hasUndo && day >= today && <GlassButton onClick={onUndo} disabled={pendingReviews.some(review => review.operation === 'undo')}><RotateCcw size={15} aria-hidden="true" />
-        {manualReview ? 'Đề nghị hoàn tác lần xếp lịch gần nhất' : 'Hoàn tác lần xếp lịch gần nhất'}</GlassButton>}
+      <a className="btn" href={`#bana?ngay=${day}`}><MessageCircle size={15} aria-hidden="true" /> Hỏi BANA</a>
+      {hasUndo && day >= today && <Button onClick={onUndo} disabled={pendingReviews.some(review => review.operation === 'undo')}><RotateCcw size={15} aria-hidden="true" />
+        {manualReview ? 'Đề nghị hoàn tác lần xếp lịch gần nhất' : 'Hoàn tác lần xếp lịch gần nhất'}</Button>}
     </div>
-    {(habits.length > 0 || history.length > 0 || availability.length > 0) && <details className={`glass-surface ${styles.details}`}>
+    {(habits.length > 0 || history.length > 0 || availability.length > 0) && <details className={`card ${styles.details}`}>
       <summary>Chi tiết trong ngày<ChevronDown size={16} aria-hidden="true" /></summary>
       <div className={styles.detailContent}>
         {availability.length > 0 && <p>Giờ trống · {availability.map(([from, to]) => `${clock(from)} – ${to === 1440 ? '24:00' : clock(to)}`).join(' · ')}</p>}

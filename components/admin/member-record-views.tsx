@@ -10,7 +10,7 @@ import { activityKinds, activityKind, clock, detailSummary, formatDay, formatDur
 import { periodProgress, programDay, programPeriods } from '../../lib/program';
 import { freeSlots, taskActivityId, taskOccurs, unavailableSlots } from '../../lib/timelife';
 import { WeightChart } from '../body-progress';
-import { GlassButton } from '../glass';
+import { Button } from '../ui';
 import { formatTime } from './admin-client';
 import styles from './admin.module.css';
 
@@ -29,7 +29,7 @@ export function ProfileRecord({ state, today }: { state: MemberState; today: str
   const latestSleep = Object.entries(state.life?.checkIns ?? {}).filter(([, check]) => check.sleepMinutes !== undefined || check.sleepQuality !== undefined)
     .sort(([a], [b]) => b.localeCompare(a))[0];
   const goal = life?.goal && lifeGoalLabels[life.goal];
-  return <section className={`glass-surface ${styles.panel}`}>
+  return <section className={`card ${styles.panel}`}>
     <h2>Hồ sơ do thành viên cung cấp</h2>
     <div className={styles.grid2}>
       <div><h3>Cá nhân và thể chất</h3><dl className={styles.kv}>
@@ -74,11 +74,11 @@ export function ProfileRecord({ state, today }: { state: MemberState; today: str
 
 function CalendarScope({ day, setDay, weekly, setWeekly }: { day: string; setDay: (day: string) => void; weekly: boolean; setWeekly: (weekly: boolean) => void }) {
   return <div className={styles.toolbar}>
-    <GlassButton aria-label="Khoảng trước" onClick={() => setDay(shiftDay(day, weekly ? -7 : -1))}>‹</GlassButton>
+    <Button aria-label="Khoảng trước" onClick={() => setDay(shiftDay(day, weekly ? -7 : -1))}>‹</Button>
     <input className={styles.input} type="date" aria-label="Ngày hiển thị" value={day} onChange={event => { if (event.target.value) setDay(event.target.value); }} />
-    <GlassButton aria-label="Khoảng sau" onClick={() => setDay(shiftDay(day, weekly ? 7 : 1))}>›</GlassButton>
-    <GlassButton aria-pressed={!weekly} className={!weekly ? 'button-bright' : ''} onClick={() => setWeekly(false)}>Theo ngày</GlassButton>
-    <GlassButton aria-pressed={weekly} className={weekly ? 'button-bright' : ''} onClick={() => setWeekly(true)}>Theo tuần</GlassButton>
+    <Button aria-label="Khoảng sau" onClick={() => setDay(shiftDay(day, weekly ? 7 : 1))}>›</Button>
+    <Button aria-pressed={!weekly} className={!weekly ? 'btn-primary' : ''} onClick={() => setWeekly(false)}>Theo ngày</Button>
+    <Button aria-pressed={weekly} className={weekly ? 'btn-primary' : ''} onClick={() => setWeekly(true)}>Theo tuần</Button>
   </div>;
 }
 
@@ -98,7 +98,7 @@ export function ScheduleRecord({ state, today, initialDay }: { state: MemberStat
   const [selected, setSelected] = useState(initialDay ?? today);
   const [weekly, setWeekly] = useState(false);
   const changes = state.history ?? [];
-  return <section className={`glass-surface ${styles.panel}`}>
+  return <section className={`card ${styles.panel}`}>
     <header><h2>Lịch sinh hoạt và công việc</h2><CalendarScope day={selected} setDay={setSelected} weekly={weekly} setWeekly={setWeekly} /></header>
     <p className={styles.muted}>Giờ theo múi giờ của thành viên. Khoảng trống được tính từ các khung giờ đã lưu.</p>
     <div className={weekly ? styles.grid2 : undefined}>{calendarDays(selected, weekly).map(day => {
@@ -150,7 +150,7 @@ export function ProgramRecord({ state, today }: { state: MemberState; today: str
   const life = state.life?.profile;
   const limits = [...(life?.allergies ?? []).map(item => `Dị ứng ${foodLabels[item]}`), ...(life?.excludes ?? []).map(item => `Tránh ${foodLabels[item]}`), life?.otherFoodLimits].filter(Boolean);
   const percent = period && periodProgress(state, period, today).percent;
-  return <section className={`glass-surface ${styles.panel}`}>
+  return <section className={`card ${styles.panel}`}>
     <header><h2>Kế hoạch chăm sóc</h2><CalendarScope day={selected} setDay={setSelected} weekly={weekly} setWeekly={setWeekly} /></header>
     {limits.length > 0 && <p className={styles.muted}>Lưu ý dinh dưỡng · {limits.join(' · ')}</p>}
     {!period ? <p className={styles.empty}>Chưa có chương trình trong tuần đã chọn.</p> : <>
@@ -186,7 +186,7 @@ export function ProgressRecord({ state, today }: { state: MemberState; today: st
   const [second, setSecond] = useState(current);
   const chart = weightsInRange(state, current, 'all');
   const feedback = Object.entries(state.life?.feedback ?? {}).sort(([a], [b]) => b.localeCompare(a));
-  return <section className={`glass-surface ${styles.panel}`}>
+  return <section className={`card ${styles.panel}`}>
     <header><h2>Xu hướng cân nặng và thói quen</h2></header>
     <div className={styles.grid2}>
       <WeightChart points={chart} target={bodySummary(state, today).target} />

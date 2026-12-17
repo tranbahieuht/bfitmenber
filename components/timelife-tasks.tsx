@@ -4,7 +4,7 @@ import { taskKinds, type LifeTask } from '../lib/life-data';
 import { lifeCommand } from '../lib/member-store';
 import { clock, minutesOf } from '../lib/plan';
 import { taskOccurs, type TimeLifePlan } from '../lib/timelife';
-import { GlassButton } from './glass';
+import { Button } from './ui';
 import { LifePanel } from './life-settings';
 import styles from './life-settings.module.css';
 
@@ -112,25 +112,25 @@ export function TimeLifeTasks({ tasks, day, revision, autoPreview, manualReview 
           </label>)}
         </div></fieldset>
       </details>
-      <div className={styles.actions}><GlassButton type="submit" disabled={busy}>{current ? 'Lưu thông tin việc' : 'Thêm việc cần xếp'}</GlassButton>
-        {current && <GlassButton onClick={() => setEditing(undefined)}>Hủy</GlassButton>}</div>
+      <div className={styles.actions}><Button type="submit" disabled={busy}>{current ? 'Lưu thông tin việc' : 'Thêm việc cần xếp'}</Button>
+        {current && <Button onClick={() => setEditing(undefined)}>Hủy</Button>}</div>
     </form>
     {tasks.length > 0 && <ul className={styles.items}>{tasks.map(task => <li className={styles.item} key={task.id}>
       <span><strong>{task.title}</strong><small>{task.day}{task.repeat ? ' · Định kỳ' : ''} · {task.duration ? `${task.duration} phút${task.estimated ? ' ước tính' : ''}` : 'Chưa có thời lượng'}</small></span>
-      <div className={styles.actions}><GlassButton disabled={busy} onClick={() => setEditing(task.id)}>Sửa</GlassButton>
-        <GlassButton disabled={busy} onClick={async () => {
+      <div className={styles.actions}><Button disabled={busy} onClick={() => setEditing(task.id)}>Sửa</Button>
+        <Button disabled={busy} onClick={async () => {
           const result = await execute({ type: 'task.delete', id: task.id });
           if (result && !result.issue) {
             if (editing === task.id) setEditing(undefined);
             setPreview(undefined);
             setStatus('Đã xóa việc khỏi danh sách cần xếp.');
           }
-        }}>Xóa</GlassButton></div>
+        }}>Xóa</Button></div>
     </li>)}</ul>}
-    {relevant.length > 0 && <div className={styles.actions}><GlassButton disabled={busy || checkingPreview} onClick={async () => {
+    {relevant.length > 0 && <div className={styles.actions}><Button disabled={busy || checkingPreview} onClick={async () => {
       const result = await execute({ type: 'tasks.preview', day });
       if (result?.plan && result.planKey) setPreview({ plan: result.plan, planKey: result.planKey, revision: result.account?.revision ?? revision });
-    }}>Xem trước lịch ngày này</GlassButton></div>}
+    }}>Xem trước lịch ngày này</Button></div>}
     {checkingPreview && <p className={styles.status} role="status">BANA đang xếp công việc cùng lịch ăn, tập và nghỉ.</p>}
     {preview && <div className={styles.summary}>
       <strong>{preview.plan.status === 'infeasible' ? 'Lịch chưa khả thi' : preview.plan.changes.length ? 'Lịch đề xuất' : 'Không có mục mới cần xếp'}</strong>
@@ -140,10 +140,10 @@ export function TimeLifeTasks({ tasks, day, revision, autoPreview, manualReview 
         <li key={task.id}>{task.title} · {reasons[task.reason]}{task.canDefer ? ' · Có thể dời' : ''}</li>)}</ul>}
       {preview.revision !== revision && <p>Lịch đã đổi. Hãy tạo lại bản xem trước.</p>}
       {preview.plan.status !== 'infeasible' && preview.plan.changes.length > 0 && <div className={styles.actions}>
-        <GlassButton className="button-bright" disabled={busy || preview.revision !== revision} onClick={async () => {
+        <Button className="btn-primary" disabled={busy || preview.revision !== revision} onClick={async () => {
           const result = await execute({ type: 'tasks.apply', day, expectedRevision: preview.revision, expectedPlan: preview.planKey });
           if (result && !result.issue) { setPreview(undefined); setStatus(result.pendingReview ? 'Chờ người phụ trách duyệt. Lịch chưa thay đổi.' : 'Đã áp dụng lịch đề xuất.'); }
-        }}>{manualReview ? 'Gửi duyệt lịch' : 'Áp dụng lịch'}</GlassButton></div>}
+        }}>{manualReview ? 'Gửi duyệt lịch' : 'Áp dụng lịch'}</Button></div>}
     </div>}
     {status && <p className={styles.status} role="status">{status}</p>}
   </LifePanel>;

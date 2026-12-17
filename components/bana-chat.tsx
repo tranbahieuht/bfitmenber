@@ -1,4 +1,4 @@
-import { ArrowRight, ArrowUp, CalendarDays, Check, Ellipsis, History, MessageSquarePlus, Mic, Plus, RotateCcw, Sparkle, Square } from 'lucide-react';
+import { ArrowRight, ArrowUp, CalendarDays, Check, Ellipsis, History, MessageSquarePlus, Mic, Plus, RotateCcw, Square } from 'lucide-react';
 import { motion } from 'motion/react';
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import type { ChatEntry, ScheduleProposal } from '../lib/bana';
@@ -7,7 +7,7 @@ import { lifeCommand } from '../lib/member-store';
 import type { TimeLifePlan } from '../lib/timelife';
 import { clock, formatDay, formatDuration } from '../lib/plan';
 import { BanaOrb, type OrbPhase } from './bana-orb';
-import { GlassButton, GlassSurface } from './glass';
+import { Button, Card } from './ui';
 import { layoutSpring, timing } from './member-motion';
 
 const prompts = [
@@ -60,7 +60,7 @@ export function ChatMessage({ entry, manualReview, onEdit, decision, canUndo, pr
   return (
     <motion.div className={`chat-message message-${entry.role}`} layout="position" initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }}
       transition={{ layout: layoutSpring, duration: timing.hover, ease: timing.ease }}>
-      {entry.role === 'bana' && <Sparkle className="message-mark" size={17} fill="currentColor" aria-hidden="true" />}
+      {entry.role === 'bana' && <span className="message-mark" aria-hidden="true">B</span>}
       <div className="message-bubble">
         <span className="sr-only">{entry.role === 'bana' ? 'BANA nói' : 'Bạn nói'}</span>
         <p>{entry.text}</p>
@@ -79,14 +79,14 @@ export function ChatMessage({ entry, manualReview, onEdit, decision, canUndo, pr
             {decision ? (
               <div className="proposal-result" role="status">
                 {decision === 'applied' && <Check size={15} aria-hidden="true" />}<span>{finished[decision]}</span>
-                {decision === 'stale' && onEdit && <GlassButton disabled={processing} onClick={onEdit}>Xem lại yêu cầu</GlassButton>}
-                {canUndo && decision === 'applied' && <GlassButton disabled={processing} onClick={() => onUndo(draft.day)}><RotateCcw size={13} />Hoàn tác</GlassButton>}
+                {decision === 'stale' && onEdit && <Button disabled={processing} onClick={onEdit}>Xem lại yêu cầu</Button>}
+                {canUndo && decision === 'applied' && <Button disabled={processing} onClick={() => onUndo(draft.day)}><RotateCcw size={13} />Hoàn tác</Button>}
               </div>
             ) : (
               <div className="proposal-actions">
-                <GlassButton className="button-bright" disabled={processing} onClick={() => onDecision(draft, true)}>{manualReview ? 'Gửi duyệt' : 'Áp dụng'}</GlassButton>
-                {onEdit && <GlassButton disabled={processing} onClick={onEdit}>Chỉnh lại</GlassButton>}
-                <GlassButton disabled={processing} onClick={() => onDecision(draft, false)}>Giữ lịch cũ</GlassButton>
+                <Button className="btn-primary" disabled={processing} onClick={() => onDecision(draft, true)}>{manualReview ? 'Gửi duyệt' : 'Áp dụng'}</Button>
+                {onEdit && <Button disabled={processing} onClick={onEdit}>Chỉnh lại</Button>}
+                <Button disabled={processing} onClick={() => onDecision(draft, false)}>Giữ lịch cũ</Button>
               </div>
             )}
           </div>
@@ -99,25 +99,25 @@ export function ChatMessage({ entry, manualReview, onEdit, decision, canUndo, pr
               {task.deadline !== undefined && ` · Trước ${clock(task.deadline)}`}</span></li>)}</ul>
           {taskScheduleDecision && taskScheduleDecision !== 'applied' && <p role="status">{finished[taskScheduleDecision]}</p>}
           {taskSaved ? <div className="proposal-actions">
-            <a className="glass-button" href={`#lich-trinh?ngay=${taskDay}${taskScheduleDecision === 'applied' || taskScheduleDecision === 'pending' ? '' : '&xep=1'}`}>Mở TimeLife</a>
-            {canPlanHere && !taskPreview && taskScheduleDecision !== 'applied' && taskScheduleDecision !== 'pending' && <GlassButton disabled={processing || savingTasks} onClick={async () => {
+            <a className="btn" href={`#lich-trinh?ngay=${taskDay}${taskScheduleDecision === 'applied' || taskScheduleDecision === 'pending' ? '' : '&xep=1'}`}>Mở TimeLife</a>
+            {canPlanHere && !taskPreview && taskScheduleDecision !== 'applied' && taskScheduleDecision !== 'pending' && <Button disabled={processing || savingTasks} onClick={async () => {
               setSavingTasks(true);
               try { await previewTasks(); } finally { setSavingTasks(false); }
-            }}>Xem lịch đề xuất</GlassButton>}
+            }}>Xem lịch đề xuất</Button>}
           </div> :
-            onSaveTasks && !taskPreview && <GlassButton disabled={processing || savingTasks} className="button-bright" onClick={async () => {
+            onSaveTasks && !taskPreview && <Button disabled={processing || savingTasks} className="btn-primary" onClick={async () => {
               setSavingTasks(true);
               try {
                 if (canPlanHere) await previewTasks();
                 else await onSaveTasks(taskDraft.id);
               } finally { setSavingTasks(false); }
-            }}>{savingTasks ? 'Đang xử lý…' : canPlanHere ? 'Xem lịch đề xuất' : 'Lưu các công việc'}</GlassButton>}
+            }}>{savingTasks ? 'Đang xử lý…' : canPlanHere ? 'Xem lịch đề xuất' : 'Lưu các công việc'}</Button>}
           {taskPreview && taskScheduleDecision !== 'applied' && <div>
             <strong>{taskPreview.plan.status === 'infeasible' ? 'Chưa đủ thời gian để xếp lịch' : 'Lịch đề xuất'}</strong>
             <ul>{taskPreview.plan.changes.map(({ after }) => <li key={after.id}><strong>{after.title}</strong><span>{clock(after.start)} – {clock(after.start + after.duration)}</span></li>)}
               {taskPreview.plan.unscheduled.map(task => <li key={task.id}><strong>{task.title}</strong><span>{({ capacity: 'Không đủ giờ trống', duration: 'Thiếu thời lượng', dependency: 'Chờ việc trước', protected: 'Cần nghỉ hoặc có giới hạn vận động' })[task.reason]}</span></li>)}</ul>
-            {taskDay && taskPreview.plan.status !== 'infeasible' && taskPreview.plan.changes.length > 0 && <GlassButton
-              disabled={processing || savingTasks} className="button-bright" onClick={async () => {
+            {taskDay && taskPreview.plan.status !== 'infeasible' && taskPreview.plan.changes.length > 0 && <Button
+              disabled={processing || savingTasks} className="btn-primary" onClick={async () => {
                 setSavingTasks(true);
                 setTaskError('');
                 try {
@@ -128,13 +128,13 @@ export function ChatMessage({ entry, manualReview, onEdit, decision, canUndo, pr
                     setTaskError(result?.issue ?? 'Lịch đã thay đổi. Hãy xem lại bản đề xuất.');
                   } else setTaskPreview(undefined);
                 } finally { setSavingTasks(false); }
-              }}>{manualReview ? 'Gửi duyệt lịch' : 'Áp dụng lịch'}</GlassButton>}
-            <GlassButton disabled={processing || savingTasks} onClick={() => setTaskPreview(undefined)}>Đóng bản xem trước</GlassButton>
+              }}>{manualReview ? 'Gửi duyệt lịch' : 'Áp dụng lịch'}</Button>}
+            <Button disabled={processing || savingTasks} onClick={() => setTaskPreview(undefined)}>Đóng bản xem trước</Button>
           </div>}
           {taskSchedule && taskScheduleDecision === 'applied' && <div>
             <p role="status">Đã áp dụng vào lịch trình</p>
             <ul>{taskSchedule.changes.map(({ after }) => <li key={after.id}><strong>{after.title}</strong><span>{clock(after.start)} – {clock(after.start + after.duration)}</span></li>)}</ul>
-            {canUndoTask && <GlassButton disabled={processing} onClick={() => onUndo(taskSchedule.day)}><RotateCcw size={13} />Hoàn tác</GlassButton>}
+            {canUndoTask && <Button disabled={processing} onClick={() => onUndo(taskSchedule.day)}><RotateCcw size={13} />Hoàn tác</Button>}
           </div>}
           {taskError && <p role="alert">{taskError}</p>}
         </div>}
@@ -283,20 +283,20 @@ export function BanaChat({
   }
 
   return (
-    <GlassSurface className={`bana-panel ${hasHistory ? 'has-history' : ''} ${workspace ? 'bana-standalone' : ''}`} aria-labelledby="bana-title"
+    <Card className={`bana-panel ${hasHistory ? 'has-history' : ''} ${workspace ? 'bana-standalone' : ''}`} aria-labelledby="bana-title"
       onKeyDown={event => { if (event.key === 'Escape') setTray(undefined); }}>
       {workspace ? <header className="conversation-heading">
         <div className="conversation-brand">
-          <span className="conversation-avatar" aria-hidden="true" />
+          <span className="conversation-avatar" aria-hidden="true">B</span>
           <div>
             <h1 id="bana-title">BANA</h1>
             <a className="conversation-date" href={`#lich-trinh?ngay=${workspace.day}`}><CalendarDays size={13} aria-hidden="true" />{workspace.dateLabel}</a>
           </div>
         </div>
         <div className="conversation-tools">
-          <button className="glass-button" type="button" aria-label="Lịch sử hội thoại" aria-expanded={tray === 'history'} onClick={() => setTray(tray === 'history' ? undefined : 'history')}><History size={17} aria-hidden="true" /><span>Lịch sử</span></button>
-          <GlassButton className="conversation-new" aria-label="Cuộc trò chuyện mới" onClick={newChat}><MessageSquarePlus size={17} aria-hidden="true" /><span>Trò chuyện mới</span></GlassButton>
-          {tray === 'history' && <div className="glass-popover conversation-history" aria-label="Hội thoại đã lưu">
+          <button className="btn" type="button" aria-label="Lịch sử hội thoại" aria-expanded={tray === 'history'} onClick={() => setTray(tray === 'history' ? undefined : 'history')}><History size={17} aria-hidden="true" /><span>Lịch sử</span></button>
+          <Button className="conversation-new" aria-label="Cuộc trò chuyện mới" onClick={newChat}><MessageSquarePlus size={17} aria-hidden="true" /><span>Trò chuyện mới</span></Button>
+          {tray === 'history' && <div className="popover conversation-history" aria-label="Hội thoại đã lưu">
             <strong>Hội thoại đã lưu</strong>
             {workspace.threads.length > 0 && <label className="conversation-search"><span className="sr-only">Tìm hội thoại</span><input type="search" value={query} onChange={event => setQuery(event.target.value)} placeholder="Tìm hội thoại…" /></label>}
             {filteredThreads?.length ? filteredThreads.map(thread => (
@@ -312,11 +312,11 @@ export function BanaChat({
           </div>}
         </div>
       </header> : <header className="bana-heading">
-        <h2 id="bana-title"><span className="bana-mark"><Sparkle size={17} strokeWidth={1.6} aria-hidden="true" /></span>BANA</h2>
+        <h2 id="bana-title"><span className="bana-mark" aria-hidden="true">B</span>BANA</h2>
         <div className="bana-toolbar">
           <button type="button" className="icon-plain" aria-label="Tùy chọn hội thoại" aria-expanded={tray === 'menu'} onClick={() => setTray(tray === 'menu' ? undefined : 'menu')}><Ellipsis size={23} /></button>
           {tray === 'menu' && (
-            <div className="glass-popover chat-menu">
+            <div className="popover chat-menu">
               <a href={`#bana?ngay=${day}`}>Lịch sử hội thoại</a>
               {hasHistory && <button type="button" onClick={newChat}>Cuộc trò chuyện mới</button>}
             </div>
@@ -341,28 +341,28 @@ export function BanaChat({
               processing={blocked}
               onDecision={onDecision} onUndo={onUndo} />;
             })}
-            {busy && <div className="chat-thinking" aria-hidden="true"><Sparkle size={15} />
+            {busy && <div className="chat-thinking" aria-hidden="true"><span className="typing"><i /><i /><i /></span>
               {stage === 'saving' ? 'Đang đồng bộ lịch…' : stage === 'checking' ? 'Đang kiểm tra phương án…' : 'Đang hiểu yêu cầu…'}</div>}
           </motion.div>
         ) : (
           <motion.div key="intro" className="chat-intro" initial={{ opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: timing.hover }}>
             {workspace ? <h2>Mình giúp gì cho bạn?</h2> : <p className="chat-question">Mình giúp gì cho bạn?</p>}
-            {!workspace && <GlassButton className="home-chat-prompt" onClick={() => choosePrompt(quickPrompt ?? prompts[0].text)}>
+            {!workspace && <Button className="home-chat-prompt" onClick={() => choosePrompt(quickPrompt ?? prompts[0].text)}>
               {quickPrompt?.includes('mệt') ? 'Xem lại lịch nghỉ' : quickPrompt ? 'Xem lịch tiếp theo' : 'Xếp giờ làm'} <ArrowRight size={14} aria-hidden="true" />
-            </GlassButton>}
+            </Button>}
           </motion.div>
       )}
       <div className="composer-area">
-        {phase === 'updating' && <p className="chat-update-label" role="status"><Sparkle size={14} aria-hidden="true" />Đang lưu thay đổi lịch trình…</p>}
-        {onRetry && <div className="chat-retry" role="alert"><span>BANA chưa thể phản hồi.</span><GlassButton onClick={onRetry} disabled={blocked}>Thử lại</GlassButton></div>}
+        {phase === 'updating' && <p className="chat-update-label" role="status">Đang lưu thay đổi lịch trình…</p>}
+        {onRetry && <div className="chat-retry" role="alert"><span>BANA chưa thể phản hồi.</span><Button onClick={onRetry} disabled={blocked}>Thử lại</Button></div>}
         {tray === 'prompts' && (
-          <div className="glass-popover prompt-tray" aria-label="Gợi ý tin nhắn">
-            {prompts.map(({ label, text }) => <button key={text} type="button" onClick={() => choosePrompt(text)}><Sparkle size={14} aria-hidden="true" />{label}</button>)}
+          <div className="popover prompt-tray" aria-label="Gợi ý tin nhắn">
+            {prompts.map(({ label, text }) => <button key={text} type="button" onClick={() => choosePrompt(text)}>{label}</button>)}
           </div>
         )}
         {voiceStatus && <p className="voice-status" role="status">{voiceStatus}</p>}
         <form className="composer" onSubmit={send}>
-          <GlassButton className="add-prompt" aria-label="Gợi ý tin nhắn" aria-expanded={tray === 'prompts'} onClick={() => setTray(tray === 'prompts' ? undefined : 'prompts')}><Plus size={22} strokeWidth={1.7} /></GlassButton>
+          <Button className="add-prompt" aria-label="Gợi ý tin nhắn" aria-expanded={tray === 'prompts'} onClick={() => setTray(tray === 'prompts' ? undefined : 'prompts')}><Plus size={22} strokeWidth={1.7} /></Button>
           <label className="sr-only" htmlFor="bana-input">Nhắn với BANA</label>
           {workspace ? <textarea enterKeyHint="send" ref={node => { inputRef.current = node; }} id="bana-input" rows={1} value={input} onChange={event => setInput(event.target.value)} maxLength={500}
             placeholder="Nhắn BANA…" onKeyDown={event => {
@@ -374,16 +374,16 @@ export function BanaChat({
           <button className="icon-plain voice-button" type="button" onClick={dictate} aria-label={recording ? 'Dừng ghi âm' : 'Nhập bằng giọng nói'} aria-pressed={recording}>
             {recording ? <Square size={16} fill="currentColor" /> : <Mic size={19} strokeWidth={1.8} />}
           </button>
-          {pending ? <GlassButton className="send-message" aria-label="Dừng phản hồi" onClick={onStop}><Square size={16} fill="currentColor" /></GlassButton>
-            : <GlassButton className="send-message" type="submit" aria-label="Gửi tin nhắn" disabled={blocked || !input.trim()}><ArrowUp size={23} strokeWidth={2} /></GlassButton>}
+          {pending ? <Button className="send-message" aria-label="Dừng phản hồi" onClick={onStop}><Square size={16} fill="currentColor" /></Button>
+            : <Button className="send-message" type="submit" aria-label="Gửi tin nhắn" disabled={blocked || !input.trim()}><ArrowUp size={23} strokeWidth={2} /></Button>}
         </form>
         {workspace && !hasHistory && <div className="conversation-suggestions" aria-label="Gợi ý hội thoại">
-          {prompts.map(({ label, text }) => <GlassButton key={text} onClick={() => choosePrompt(text)}>{label}</GlassButton>)}
+          {prompts.map(({ label, text }) => <Button key={text} onClick={() => choosePrompt(text)}>{label}</Button>)}
         </div>}
         {apiConnected && <details className="conversation-demo"><summary>Quyền riêng tư</summary><p>Dịch vụ AI nhận tin nhắn, một phần hội thoại gần đây, khung lịch và các lựa chọn chương trình bạn cho phép dùng. Đổi quyền trong hồ sơ.</p></details>}
         {otherRequest && <p className="conversation-demo" role="status">BANA đang trả lời ở cuộc trò chuyện khác.</p>}
         <span className="sr-only" role="status">{phaseLabels[orbPhase] ?? (pending ? 'Đang gửi tin nhắn' : '')}</span>
       </div>
-    </GlassSurface>
+    </Card>
   );
 }

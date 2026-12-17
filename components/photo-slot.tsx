@@ -3,7 +3,7 @@
 import { Camera, RefreshCw, Trash2 } from 'lucide-react';
 import { useId, useRef, useState } from 'react';
 import { photoLabels, type PhotoAngle } from '../lib/body';
-import { GlassButton } from './glass';
+import { Button } from './ui';
 import styles from './body.module.css';
 
 // A dashed silhouette shows where to stand. Photos are optional and never need
@@ -45,12 +45,12 @@ export function PhotoSlot({ angle, url, onUpload, onDelete, disabled }: {
           if (file) void run(() => onUpload(file), 'Đã lưu ảnh.');
         }} />
       <span className={styles.slotActions}>
-        <GlassButton disabled={disabled || busy} onClick={() => input.current?.click()}>
+        <Button disabled={disabled || busy} onClick={() => input.current?.click()}>
           {url ? <RefreshCw size={14} aria-hidden="true" /> : <Camera size={14} aria-hidden="true" />}{url ? 'Thay ảnh' : 'Chụp hoặc chọn'}
-        </GlassButton>
+        </Button>
         {url && onDelete && (confirm
-          ? <GlassButton disabled={busy} onClick={() => void run(onDelete, 'Đã xóa ảnh.')}>Xác nhận xóa</GlassButton>
-          : <GlassButton disabled={busy} aria-label={`Xóa ảnh ${photoLabels[angle].toLowerCase()}`} onClick={() => setConfirm(true)}><Trash2 size={14} aria-hidden="true" /></GlassButton>)}
+          ? <Button disabled={busy} onClick={() => void run(onDelete, 'Đã xóa ảnh.')}>Xác nhận xóa</Button>
+          : <Button disabled={busy} aria-label={`Xóa ảnh ${photoLabels[angle].toLowerCase()}`} onClick={() => setConfirm(true)}><Trash2 size={14} aria-hidden="true" /></Button>)}
       </span>
       {status && <small role="status">{status}</small>}
     </figcaption>

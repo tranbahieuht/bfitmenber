@@ -5,7 +5,7 @@ import type { MemberProfile, MemberState } from '../lib/member-data';
 import { navigateMember } from '../lib/member-store';
 import { blankProfile, buildProgram, fixedSlots, nextProgramStart, profileIssue } from '../lib/onboarding';
 import { clock, formatDay, formatDuration } from '../lib/plan';
-import { GlassButton, GlassSurface } from './glass';
+import { Button, Card } from './ui';
 
 const questions = [
   'Mục tiêu và lịch cố định',
@@ -23,16 +23,16 @@ function FixedActivities({ value }: { value: string }) {
       <legend>Lịch cố định hằng ngày {index + 1}</legend>
       <div className="fixed-title">
         <label>Tên lịch cố định<input name="fixed.title" maxLength={80} required defaultValue={item.title} placeholder="Đón con" /></label>
-        <GlassButton aria-label={`Xóa lịch cố định ${index + 1}`} onClick={() => setItems(items.filter(slot => slot.id !== item.id))}><X size={18}/></GlassButton>
+        <Button aria-label={`Xóa lịch cố định ${index + 1}`} onClick={() => setItems(items.filter(slot => slot.id !== item.id))}><X size={18}/></Button>
       </div>
       <div className="program-fields">
         <label>Bắt đầu<span className="sr-only"> lịch cố định</span><input name="fixed.from" type="time" required defaultValue={item.from} /></label>
         <label>Kết thúc<span className="sr-only"> lịch cố định</span><input name="fixed.to" type="time" required defaultValue={item.to} /></label>
       </div>
     </fieldset>)}
-    <GlassButton onClick={() => setItems([...items, { id: crypto.randomUUID(), title: '', from: '', to: '' }])}>
+    <Button onClick={() => setItems([...items, { id: crypto.randomUUID(), title: '', from: '', to: '' }])}>
       <Plus size={16} aria-hidden="true" /> Thêm lịch cố định
-    </GlassButton>
+    </Button>
   </>;
 }
 
@@ -134,7 +134,7 @@ export function MemberOnboarding({ member, today, revision, onConfirm }: {
 
   return (
     <div className="entry-center">
-      <GlassSurface className="detail-card entry-card onboarding-card" aria-labelledby="onboarding-title">
+      <Card className="detail-card entry-card onboarding-card" aria-labelledby="onboarding-title">
         <span className="onboarding-stage">BFit · Bước {step + 1} / 3</span>
         <h1 id="onboarding-title" ref={title} tabIndex={-1}>{preview ? existing ? 'Xem lại hồ sơ' : 'Duyệt tuần đầu' : questions[step]}</h1>
         {!preview && <p>{step === 0 ? 'Chọn giờ quen thuộc hoặc tự chỉnh bên dưới. Lịch thay đổi mỗi ngày có thể để trống.' : 'Chỉ chọn những giờ phù hợp. Bạn có thể bổ sung sau trong Hồ sơ.'}</p>}
@@ -145,11 +145,11 @@ export function MemberOnboarding({ member, today, revision, onConfirm }: {
               </select></label>
               <label>Mục tiêu cụ thể (tùy chọn)<input name="goal" maxLength={220} defaultValue={profile.goal} /></label>
               <div className="onboarding-presets" role="group" aria-label="Chọn giờ làm cố định">
-                {['08:00', '09:00'].map(from => <GlassButton key={from}
+                {['08:00', '09:00'].map(from => <Button key={from}
                   aria-pressed={profile.rhythm === 'fixed' && profile.workStart === from && profile.workEnd === '17:00'}
                   onClick={() => setProfile({ ...profile, rhythm: 'fixed', workStart: from, workEnd: '17:00' })}>
                   {from} – 17:00
-                </GlassButton>)}
+                </Button>)}
               </div>
               <label>Nhịp làm việc<select name="rhythm" value={profile.rhythm} onChange={event => setProfile({ ...profile, rhythm: event.target.value as MemberProfile['rhythm'] })}>
                 <option value="variable">Thay đổi theo ngày</option><option value="fixed">Theo khung cố định</option>
@@ -165,17 +165,17 @@ export function MemberOnboarding({ member, today, revision, onConfirm }: {
             </fieldset>
             <fieldset className="onboarding-step" hidden={step !== 1} disabled={step !== 1}>
               <div className="onboarding-presets" role="group" aria-label="Chọn giờ ngủ">
-                {[['22:00', '06:00'], ['23:00', '07:00']].map(([from, to]) => <GlassButton key={from}
+                {[['22:00', '06:00'], ['23:00', '07:00']].map(([from, to]) => <Button key={from}
                   aria-pressed={profile.sleepStart === from && profile.sleepEnd === to}
-                  onClick={() => setProfile({ ...profile, sleepStart: from, sleepEnd: to })}>{from} – {to}</GlassButton>)}
+                  onClick={() => setProfile({ ...profile, sleepStart: from, sleepEnd: to })}>{from} – {to}</Button>)}
               </div>
               <div className="program-fields">
                 <label>Giờ đi ngủ<input name="sleepStart" type="time" value={profile.sleepStart} onChange={event => setProfile({ ...profile, sleepStart: event.target.value })} /></label>
                 <label>Giờ thức dậy<input name="sleepEnd" type="time" value={profile.sleepEnd} onChange={event => setProfile({ ...profile, sleepEnd: event.target.value })} /></label>
               </div>
               <div className="onboarding-presets" role="group" aria-label="Chọn giờ ăn">
-                <GlassButton aria-pressed={profile.breakfast === '07:00' && profile.lunch === '12:00' && profile.dinner === '19:00'}
-                  onClick={() => setProfile({ ...profile, breakfast: '07:00', lunch: '12:00', dinner: '19:00' })}>07:00 · 12:00 · 19:00</GlassButton>
+                <Button aria-pressed={profile.breakfast === '07:00' && profile.lunch === '12:00' && profile.dinner === '19:00'}
+                  onClick={() => setProfile({ ...profile, breakfast: '07:00', lunch: '12:00', dinner: '19:00' })}>07:00 · 12:00 · 19:00</Button>
               </div>
               <div className="program-fields meal-fields">
                 <label>Bữa sáng<input name="breakfast" type="time" value={profile.breakfast ?? ''} onChange={event => setProfile({ ...profile, breakfast: event.target.value })} /></label>
@@ -237,22 +237,22 @@ export function MemberOnboarding({ member, today, revision, onConfirm }: {
               </label>
             </fieldset>
             <div className="entry-actions">
-              {step > 0 && <GlassButton onClick={() => changeStep(step - 1)}><ArrowLeft size={15} />Quay lại</GlassButton>}
-              <GlassButton type="submit" className="button-bright">{step === 0 ? 'Tiếp tục' : existing ? 'Xem lại hồ sơ' : 'Xem trước tuần đầu'}<ArrowRight size={15} /></GlassButton>
+              {step > 0 && <Button onClick={() => changeStep(step - 1)}><ArrowLeft size={15} />Quay lại</Button>}
+              <Button type="submit" className="btn-primary">{step === 0 ? 'Tiếp tục' : existing ? 'Xem lại hồ sơ' : 'Xem trước tuần đầu'}<ArrowRight size={15} /></Button>
             </div>
         </form>
         {preview && <>
           <p>Mục tiêu · {profile.goal || candidate?.overview.focus || 'Theo ưu tiên của bạn'}</p>
           {candidate ? <WeekPreview candidate={candidate} /> : <p>Ưu tiên mới sẽ được dùng khi lập kế hoạch tuần tiếp theo.</p>}
           <div className="entry-actions">
-            <GlassButton disabled={busy} onClick={() => changeStep(questions.length - 1)}><ArrowLeft size={15} />Chỉnh thông tin</GlassButton>
+            <Button disabled={busy} onClick={() => changeStep(questions.length - 1)}><ArrowLeft size={15} />Chỉnh thông tin</Button>
             {candidate && revision !== previewRevision
-              ? <GlassButton onClick={() => { setError(''); setPreviewRevision(revision); }}>Duyệt dữ liệu mới nhất</GlassButton>
-              : <GlassButton className="button-bright" disabled={busy || !today} onClick={() => void confirm()}><Check size={16} />{busy ? 'Đang lưu…' : candidate ? 'Xác nhận kế hoạch tuần' : 'Lưu hồ sơ'}</GlassButton>}
+              ? <Button onClick={() => { setError(''); setPreviewRevision(revision); }}>Duyệt dữ liệu mới nhất</Button>
+              : <Button className="btn-primary" disabled={busy || !today} onClick={() => void confirm()}><Check size={16} />{busy ? 'Đang lưu…' : candidate ? 'Xác nhận kế hoạch tuần' : 'Lưu hồ sơ'}</Button>}
           </div>
         </>}
         {error && <p className="form-error" role="alert">{error}</p>}
-      </GlassSurface>
+      </Card>
     </div>
   );
 }

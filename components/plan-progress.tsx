@@ -1,8 +1,7 @@
-import { ArrowUpRight } from 'lucide-react';
 import { animate, motion, useMotionValue, useReducedMotion, useTransform } from 'motion/react';
 import { useEffect } from 'react';
 import { progress, type DayPlan } from '../lib/plan';
-import { GlassSurface } from './glass';
+import { Card } from './ui';
 import { categoryIcons } from './icons';
 import { timing } from './member-motion';
 
@@ -41,7 +40,7 @@ function Percent({ value }: { value: number }) {
 export function PlanProgress({ plan, baseline, full = false, isToday = true }: { plan: DayPlan; baseline?: DayPlan; full?: boolean; isToday?: boolean }) {
   const groups = progress(plan, baseline);
   return (
-    <GlassSurface className={`progress-panel ${full ? 'progress-full' : 'progress-compact'}`} aria-label={isToday ? 'Tiến độ hôm nay' : 'Tiến độ ngày mai'}>
+    <Card className={`progress-panel ${full ? 'progress-full' : 'progress-compact'}`} aria-label={isToday ? 'Tiến độ hôm nay' : 'Tiến độ ngày mai'}>
       {full && <div className="progress-overview">
         <h2>{isToday ? 'Hôm nay' : 'Ngày mai'}</h2>
         <p>Theo kế hoạch đã duyệt</p>
@@ -58,9 +57,9 @@ export function PlanProgress({ plan, baseline, full = false, isToday = true }: {
               </div>
             </>;
           return full ? <div className="progress-group" key={id}>{content}</div>
-            : <a className="progress-group" href="#tien-do" key={id}>{content}<ArrowUpRight className="progress-arrow" size={15} aria-hidden="true" /></a>;
+            : <a className="progress-group" href="#tien-do" key={id}>{content}</a>;
         })}
       </div>
-    </GlassSurface>
+    </Card>
   );
 }

@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useContext, useMemo, useState, type FormEvent } from 'react';
 import type { MemberRow } from '../../lib/server/admin-service';
-import { GlassButton } from '../glass';
+import { Button } from '../ui';
 import { adminCall, formatJoinDate, formatTime } from './admin-client';
 import { DirectorySearch } from './admin-shell';
 import styles from './admin.module.css';
@@ -98,7 +98,7 @@ export function MemberDirectory({ rows, coaches }: { rows: MemberRow[]; coaches?
   }
 
   return <>
-    <section className={`glass-surface ${styles.panel}`}>
+    <section className={`card ${styles.panel}`}>
       <header>
         <div className={styles.toolbar}>
           <input type="search" placeholder="Tên, @tài khoản, email, mục tiêu" value={query} onChange={event => setQuery(event.target.value)} aria-label="Tìm thành viên" />
@@ -112,13 +112,13 @@ export function MemberDirectory({ rows, coaches }: { rows: MemberRow[]; coaches?
           <select value={sort} onChange={event => select('sort', event.target.value)} aria-label="Sắp xếp thành viên">
             {Object.entries(sorts).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
           </select>
-          {(query || filter !== 'all' || coach || sort !== 'recent') && <GlassButton onClick={() => {
+          {(query || filter !== 'all' || coach || sort !== 'recent') && <Button onClick={() => {
             setQuery(''); window.history.replaceState(null, '', window.location.pathname);
-          }}>Xóa bộ lọc</GlassButton>}
+          }}>Xóa bộ lọc</Button>}
         </div>
-        <GlassButton className="button-bright" onClick={() => { setCreating(value => !value); setCreated(undefined); setActivation('invite'); setError(''); }} aria-expanded={creating} disabled={busy}>
+        <Button className="btn-primary" onClick={() => { setCreating(value => !value); setCreated(undefined); setActivation('invite'); setError(''); }} aria-expanded={creating} disabled={busy}>
           <Plus size={15} aria-hidden="true" />Tạo thành viên
-        </GlassButton>
+        </Button>
       </header>
       {creating && <form className={styles.form} onSubmit={create}>
         <div className={styles.fields}>
@@ -141,8 +141,8 @@ export function MemberDirectory({ rows, coaches }: { rows: MemberRow[]; coaches?
         </label> : <p className={styles.muted}>Thành viên tự đặt mật khẩu qua liên kết kích hoạt dùng một lần, có hiệu lực 7 ngày.</p>}
         {error && <p className={styles.error} role="alert">{error}</p>}
         <div className={styles.actions}>
-          <GlassButton type="submit" className="button-bright" disabled={busy}>{busy ? 'Đang tạo…' : setPassword ? 'Tạo tài khoản' : 'Tạo và gửi lời mời'}</GlassButton>
-          <GlassButton onClick={() => setCreating(false)} disabled={busy}>Hủy</GlassButton>
+          <Button type="submit" className="btn-primary" disabled={busy}>{busy ? 'Đang tạo…' : setPassword ? 'Tạo tài khoản' : 'Tạo và gửi lời mời'}</Button>
+          <Button onClick={() => setCreating(false)} disabled={busy}>Hủy</Button>
         </div>
       </form>}
       {created && <div className={styles.secret} role="status">
@@ -154,7 +154,7 @@ export function MemberDirectory({ rows, coaches }: { rows: MemberRow[]; coaches?
         <Link prefetch={false} href={`/admin/members/${created.id}${back}`}>Mở hồ sơ thành viên</Link>
       </div>}
     </section>
-    <section className={`glass-surface ${styles.panel}`}>
+    <section className={`card ${styles.panel}`}>
       <p className={styles.muted} role="status">{visible.length} / {rows.length} thành viên</p>
       {visible.length ? <div className={styles.scroll}><table className={styles.table}>
         <thead><tr><th>Thành viên</th><th>Trạng thái</th><th>Tuổi</th><th>Cân nặng</th><th>Chiều cao</th><th>Mục tiêu</th><th>Ngày tham gia</th><th>Hoạt động gần nhất</th></tr></thead>

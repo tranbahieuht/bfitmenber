@@ -1,11 +1,11 @@
-import { ChevronDown, ChevronRight, MessageCircle, Sparkles } from 'lucide-react';
+import { ChevronDown, ChevronRight, MessageCircle, Lightbulb } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
 import { journeyDetail, journeySummary } from '../lib/journey';
 import type { CheckInValues } from '../lib/life-data';
 import type { MemberState } from '../lib/member-data';
 import { lifeCommand } from '../lib/member-store';
 import { formatDay, type Category } from '../lib/plan';
-import { GlassButton, GlassSurface } from './glass';
+import { Button, Card } from './ui';
 import { categoryIcons } from './icons';
 import { ProgressRing } from './plan-progress';
 import styles from './journey.module.css';
@@ -52,17 +52,17 @@ export function ProgressTrends({ today, member }: { today: string; member: Membe
   }
 
   return <div className={styles.journey}>
-    <GlassSurface className={styles.hero} aria-labelledby="journey-overview">
+    <Card className={styles.hero} aria-labelledby="journey-overview">
       <div>
         <p className={styles.kicker}>7 ngày gần đây</p>
         <h2 id="journey-overview">Nhịp sống của bạn</h2>
-        <p className={styles.insight}><Sparkles size={17} aria-hidden="true" />{insight}</p>
+        <p className={styles.insight}><Lightbulb size={17} aria-hidden="true" />{insight}</p>
       </div>
       <div className={styles.stats} aria-label="Tiến độ hôm nay và 7 ngày gần đây">
         <div><strong>{current.percent ?? '—'}{current.percent !== null && '%'}</strong><small>Thực hiện kế hoạch</small></div>
         <div><strong>{current.recorded}<span>/7</span></strong><small>Ngày có ghi nhận</small></div>
       </div>
-    </GlassSurface>
+    </Card>
 
     <section className={styles.pillars} aria-labelledby="journey-pillars">
       <h2 id="journey-pillars">Bốn trụ cột</h2>
@@ -86,7 +86,7 @@ export function ProgressTrends({ today, member }: { today: string; member: Membe
       </div>}
     </section>
 
-    <GlassSurface className={styles.chartSurface} aria-labelledby="journey-chart">
+    <Card className={styles.chartSurface} aria-labelledby="journey-chart">
       <header>
         <h2 id="journey-chart">Xu hướng thực hiện</h2>
         <div className="agenda-filter" role="group" aria-label="Khoảng thời gian">
@@ -106,7 +106,7 @@ export function ProgressTrends({ today, member }: { today: string; member: Membe
         <span>{formatDay(active.day)} · {active.percent === null ? 'Chưa có ghi nhận' : `${active.done}/${active.total} hoạt động · ${active.percent}%`}</span>
         <a href={`#lich-trinh?ngay=${active.day}`}>Xem lịch <ChevronRight size={14} aria-hidden="true" /></a>
       </div>
-    </GlassSurface>
+    </Card>
 
     <details className={styles.checkIn}>
       <summary><MessageCircle size={18} aria-hidden="true" />Hôm nay bạn cảm thấy thế nào?<ChevronDown size={16} aria-hidden="true" /></summary>
@@ -120,7 +120,7 @@ export function ProgressTrends({ today, member }: { today: string; member: Membe
           </label>)}
         </div>
         <label>Ghi thêm nếu muốn<textarea name="note" rows={2} maxLength={220} defaultValue={member.reflections?.[today]} /></label>
-        <div><GlassButton type="submit" disabled={saving}>{saving ? 'Đang lưu…' : 'Lưu ghi nhận'}</GlassButton></div>
+        <div><Button type="submit" disabled={saving}>{saving ? 'Đang lưu…' : 'Lưu ghi nhận'}</Button></div>
       </form>
       {result && <p role={failed ? 'alert' : 'status'}>{result}</p>}
     </details>
