@@ -52,7 +52,7 @@ export function freeSlots(occupied: Activity[], from: number, until = 1440) {
 interface Unscheduled {
   id: string;
   title: string;
-  reason: 'duration' | 'dependency' | 'capacity';
+  reason: 'duration' | 'dependency' | 'capacity' | 'protected';
   canDefer: boolean;
 }
 

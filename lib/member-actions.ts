@@ -1,26 +1,48 @@
 import { applyProposal, sameActivity, type ScheduleProposal } from './bana';
 import { autonomyOf, planFor, type MemberState } from './member-data';
-import { ordered, overlaps, isProtected, protectedSlots, type DayPlan } from './plan';
+import { lifeTimeZone } from './life-data';
+import { recoveryStatus } from './wellness';
+import { mondayOf, ordered, overlaps, isProtected, protectedSlots, type DayPlan } from './plan';
 import { nextDayRestCarry, stageProgramForDay } from './onboarding';
 import { unavailableSlots } from './timelife';
-import { coachMode, proposalBlocked, type CoachLock } from './coach';
+import { coachMode, proposalBlocked, type CoachLock, type CoachProposal } from './coach';
 
 export function allowsAutomaticChange(member: MemberState, draft: ScheduleProposal) {
   const mode = autonomyOf(member);
-  // In MANUAL operation BANA may only suggest; the member or coach decides.
   if (mode === 'manual' || coachMode(member) === 'MANUAL') return false;
-  if (draft.minor) return true;
-  return mode === 'adaptive' && draft.changes.every(({ before, after }) =>
+  return draft.changes.length > 0 && !draft.workFrames && draft.changes.every(({ before, after }) =>
     before && before.window && !before.locked && before.category !== 'recovery' && before.duration === after.duration && before.content === after.content &&
-      before.window[0] === after.window?.[0] && before.window[1] === after.window?.[1]);
+      before.window[0] === after.window?.[0] && before.window[1] === after.window?.[1] &&
+      (mode === 'adaptive' || (before.category === 'movement' && Math.abs(after.start - before.start) <= 30)));
 }
 
-export type ProposalDecision = 'applied' | 'dismissed' | 'stale' | 'duplicate';
+export type ProposalDecision = 'applied' | 'dismissed' | 'stale' | 'duplicate' | 'pending';
 
 export function scheduleLock(member: MemberState, draft: ScheduleProposal, at: number) {
   const frames = draft.workFrames;
   return proposalBlocked(member, draft.day, [...draft.changes,
     ...[...(frames?.before ?? []), ...(frames?.after ?? [])].map(after => ({ after }))], at);
+}
+
+// Queue only the server-computed plan. The original days, baseline and undo stack stay untouched.
+export function requestScheduleReview(member: MemberState, draft: ScheduleProposal, plan: DayPlan, at: number,
+  operation: NonNullable<CoachProposal['operation']> = 'apply'): MemberState {
+  const coach = member.coach!;
+  const undo = operation === 'undo';
+  const proposal: CoachProposal = {
+    id: crypto.randomUUID(), week: mondayOf(draft.day), at, trigger: 'schedule', status: 'pending',
+    schedule: draft, operation, zone: lifeTimeZone(member.life), days: { [draft.day]: plan }, issues: [],
+    summary: `${undo ? 'Hoàn tác' : 'Điều chỉnh'} lịch ngày ${draft.day} · ${draft.changes.length} thay đổi do thành viên yêu cầu.`,
+  };
+  const previous = coach.proposals.filter(item => item.status === 'pending');
+  const decided = coach.proposals.filter(item => item.status !== 'pending').slice(0, 12);
+  return { ...member, coach: { ...coach, updatedAt: at, proposals: [proposal, ...previous, ...decided] },
+    decisions: undo ? member.decisions : { ...member.decisions, [draft.id]: 'pending' } };
+}
+
+export function elapsedChange(draft: ScheduleProposal, today: string, minute: number) {
+  return draft.day < today || draft.day === today && draft.changes.some(({ before, after }) =>
+    after.start < minute || before && before.start < minute);
 }
 
 export function recordSchedule(member: MemberState, draft: ScheduleProposal, plan: DayPlan, at: number): MemberState {
@@ -34,6 +56,9 @@ export function recordSchedule(member: MemberState, draft: ScheduleProposal, pla
 }
 
 export function validateSchedule(member: MemberState, draft: ScheduleProposal, today: string) {
+  if (draft.changes.some(change => change.after.category === 'movement') &&
+    (member.coach?.guidance === 'rest' || recoveryStatus(member, draft.day) === 'rest' ||
+      member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim())) return undefined;
   const plan = planFor(member, draft.day, today);
   const carry = unavailableSlots(member, draft.day, today);
   const frames = draft.workFrames;
@@ -52,19 +77,27 @@ export function decideSchedule(member: MemberState, draft: ScheduleProposal, acc
   // Coach locks are checked when the change is applied, not only when it was suggested.
   const blocked = accept ? scheduleLock(member, draft, now) : undefined;
   if (blocked) return { state: { ...member, decisions: { ...member.decisions, [draft.id]: 'stale' } }, decision: 'stale', blocked };
-  const mayApply = accept && !elapsed && draft.day >= today;
+  const mayApply = accept && !elapsed && draft.day >= today && (!draft.expiresAt || draft.expiresAt > now);
   const work = draft.changes.some(change => change.after.origin === 'member' && !change.after.category);
   const scheduledMember = mayApply && work ? stageProgramForDay(member, draft.day, today, now) : member;
   const plan = mayApply ? validateSchedule(scheduledMember, draft, today) : undefined;
+  if (plan && coachMode(member) === 'MANUAL') {
+    return { decision: 'pending', state: requestScheduleReview(member, draft, plan, now) };
+  }
   const decision = !accept ? 'dismissed' : plan ? 'applied' : 'stale';
   return { decision, state: plan ? recordSchedule(scheduledMember, draft, plan, now)
     : { ...member, decisions: { ...member.decisions, [draft.id]: decision } } };
 }
 
-export function reverseSchedule(member: MemberState, day: string, today: string, now = Date.now()): { state: MemberState; draft?: ScheduleProposal; error?: string } {
+export function reverseSchedule(member: MemberState, day: string, today: string, now = Date.now(), minute = 0): { state: MemberState; draft?: ScheduleProposal; error?: string } {
   if (day < today) return { state: member, error: 'Lịch đã qua được giữ nguyên trong hành trình.' };
   const draft = member.undo[day];
   if (!draft) return { state: member, error: 'Chưa có thay đổi nào để hoàn tác.' };
+  if (elapsedChange(draft, today, minute)) return { state: member, error: 'Hoạt động đã bắt đầu. Mình giữ nguyên lịch đã ghi nhận.' };
+  if (draft.changes.some(change => change.before?.category === 'movement') && (member.coach?.guidance === 'rest' ||
+      recoveryStatus(member, day) === 'rest' || member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim())) {
+    return { state: member, error: 'Lịch cũ không còn phù hợp với giới hạn vận động hiện tại.' };
+  }
   if (scheduleLock(member, draft, now)) return { state: member, error: 'Lịch đã được người phụ trách khóa.' };
   const current = planFor(member, day, today);
   const frames = draft.workFrames;

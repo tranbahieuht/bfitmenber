@@ -58,7 +58,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Initial accounts,
   await once(mailServer, 'listening');
   const mailAddress = mailServer.address();
   assert(mailAddress && typeof mailAddress === 'object');
-  const env = { ...process.env, BFIT_DATA_DIR: dir, BFIT_POSTGRES_URL: '', DATABASE_URL: postgresUrl,
+  const env = { ...process.env, BFIT_DATA_DIR: dir, BFIT_POSTGRES_URL: '', DATABASE_URL: postgresUrl, BFIT_POSTGRES_POOL_SIZE: '1',
     VERCEL: postgres ? '1' : '', VERCEL_ENV: '', BFIT_APP_ORIGIN: site, BFIT_BANA_URL: '', BFIT_BANA_TOKEN: '', BFIT_OPENAI_API_KEY: '',
     BFIT_OPENAI_MODEL: '', BFIT_ENABLE_TEST_ACCOUNTS: '1', ADMIN_INITIAL_PASSWORD: '', TEST_ACCOUNT_PASSWORD: '',
     BFIT_RESET_MAIL_KEY: 'fixture-key', BFIT_RESET_MAIL_FROM: 'BFit Test <bfit@example.test>',

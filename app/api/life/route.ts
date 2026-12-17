@@ -44,7 +44,7 @@ const POSTHandler = async (request: NextRequest) => {
     }
     if (result.state === account.state) return NextResponse.json({ account, plan: result.plan, planKey: result.planKey, workout: result.workout }, { headers });
     if (!await saveState(account, revision, result.state, { requestId, fingerprint, action: action.type }, { logs: result.logs, version: result.version })) return conflict();
-    return NextResponse.json({ account: { ...account, state: result.state, revision: revision + 1 }, plan: result.plan, review: result.review }, { headers });
+    return NextResponse.json({ account: { ...account, state: result.state, revision: revision + 1 }, plan: result.plan, review: result.review, pendingReview: result.pendingReview }, { headers });
   } catch (error) {
     if (error instanceof AccountStorageUnavailable) throw error;
     return NextResponse.json({ error: 'Chưa cập nhật được dữ liệu cá nhân. Hãy thử lại.' }, { status: 500, headers });

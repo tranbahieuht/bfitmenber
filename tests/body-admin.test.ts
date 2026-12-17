@@ -32,6 +32,29 @@ function member(): MemberState {
 
 const clock = { today, minute: 600, at };
 
+test('09 · a pending change cannot be approved after rejection, expiry, start or a lock cycle', () => {
+  const plan: DayPlan = { activities: [], habits: [] };
+  const start = setMode({ ...initialMember, days: { [today]: plan }, sample: false }, 'MANUAL', at);
+  const draft = proposal(today, plan, [{ after: { id: 'call', title: 'Họp', start: 800, duration: 30, completed: false, origin: 'member', kind: 'meeting', icon: 'meeting' } }]);
+  const queued = decideSchedule(start, draft, true, today, at);
+  assert.equal(queued.decision, 'pending');
+  assert.deepEqual(planFor(queued.state, today), plan);
+  const id = queued.state.coach!.proposals[0].id;
+  const refused = decideProposal(queued.state, id, false, 'Coach', today, at);
+  assert('state' in refused);
+  assert.equal(refused.state.decisions[draft.id], 'rejected');
+  assert('issue' in decideProposal(refused.state, id, true, 'Coach', today, at));
+  assert('issue' in decideProposal(queued.state, id, true, 'Coach', today, at + 201 * 60_000));
+  const expiring = decideSchedule(start, { ...draft, expiresAt: at + 1000 }, true, today, at).state;
+  assert('issue' in decideProposal(expiring, expiring.coach!.proposals[0].id, true, 'Coach', today, at + 1000));
+  const held = addLock(queued.state, { scope: 'day', day: today, reason: 'Khóa ngày' }, 'Coach', at);
+  assert('state' in held);
+  const released = removeLock(held.state, held.lock.id, at)!;
+  assert.equal(released.decisions[draft.id], 'stale');
+  assert('issue' in decideProposal(released, id, true, 'Coach', today, at));
+  assert.deepEqual(planFor(released, today), plan);
+});
+
 test('weight updates keep one consistent value and preserve earlier weeks', () => {
   let state = recordWeight(member(), 70, at - 14 * 86_400_000);
   state = recordWeight(state, 69.5, at - 7 * 86_400_000);

@@ -25,6 +25,10 @@
 .formActions { display: flex; gap: 6px; }
 .formActions button { min-height: 42px; font-size: 12px; }
 .error { grid-column: 1 / -1; color: #ffd5d8; font-size: 13px; }
+.hint { grid-column: 1 / -1; color: #c9d3e2; font-size: 13px; }
+.pending { display: grid; gap: 5px; padding: 12px 16px; border: 1px solid #d8e5ff30; border-radius: 15px; background: #ced6ec0c; overflow-wrap: anywhere; }
+.pending summary { cursor: pointer; padding-block: 6px; color: #c9d3e2; }
+.pending li { padding-block: 3px; }
 .agenda { display: grid; min-width: 0; }
 .agenda :global(.schedule-full) { --radius: 20px; max-width: none; padding: clamp(12px, 1.6vw, 21px); }
 .agenda :global(.schedule-full .timeline) { margin-top: 10px; }

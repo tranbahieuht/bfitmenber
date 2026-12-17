@@ -63,7 +63,7 @@ export const lifeActionSchema = z.discriminatedUnion('type', [
   z.strictObject({ type: z.literal('task.save'), id: z.uuid().optional(), task: lifeTaskSchema }),
   z.strictObject({ type: z.literal('task.delete'), id: z.uuid() }),
   z.strictObject({ type: z.literal('task.import'), draftId: z.uuid() }),
-  z.strictObject({ type: z.literal('tasks.preview'), day: dateSchema }),
+  z.strictObject({ type: z.literal('tasks.preview'), day: dateSchema, draftId: z.uuid().optional() }),
   z.strictObject({ type: z.literal('tasks.apply'), day: dateSchema, expectedRevision: z.number().int().nonnegative(),
     expectedPlan: z.string().regex(/^[a-f0-9]{64}$/), draftId: z.uuid().optional() }),
   z.strictObject({ type: z.literal('meal.save'), day: dateSchema, kind: z.enum(mealKinds), text: text.min(1) }),

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { GlassButton } from '../glass';
 import { adminCall, formatTime } from './admin-client';
 import type { LogRow } from './admin-types';
@@ -20,11 +20,16 @@ export function LogBrowser({ initial, names, source: fixedSource, outcome: initi
   const [error, setError] = useState('');
   const [more, setMore] = useState(initial.length >= 100);
 
-  async function load(next: { source?: string; outcome?: string }, before?: number) {
+  const latest = useRef(0);
+  async function load(next: { source?: string; outcome?: string }, before?: LogRow) {
+    const request = ++latest.current;
+    if (!before) { setRows([]); setMore(false); }
     setBusy(true);
     setError('');
-    const params = new URLSearchParams(Object.entries({ source: next.source ?? source, outcome: next.outcome ?? outcome, before: before ? String(before) : '' }).filter(([, value]) => value));
+    const params = new URLSearchParams(Object.entries({ source: next.source ?? source, outcome: next.outcome ?? outcome,
+      before: before ? String(before.at) : '', beforeId: before?.id ?? '' }).filter(([, value]) => value));
     const result = await adminCall<{ logs: LogRow[] }>(`/api/admin/logs?${params}`, 'GET');
+    if (request !== latest.current) return;
     setBusy(false);
     if (!result.data) return setError(result.error ?? 'Chưa tải được nhật ký.');
     setRows(current => before ? [...current, ...result.data!.logs] : result.data!.logs);
@@ -49,6 +54,6 @@ export function LogBrowser({ initial, names, source: fixedSource, outcome: initi
         <td><code>{row.event}</code></td><td><span className={styles.badge} data-tone={outcomeTone[row.outcome]}>{outcomeLabels[row.outcome]}</span></td>
         <td>{row.summary}</td></tr>)}</tbody>
     </table></div> : <p className={styles.empty}>{busy ? 'Đang tải…' : 'Không có mục nào khớp bộ lọc.'}</p>}
-    {more && <div className={styles.actions}><GlassButton disabled={busy} onClick={() => load({}, rows.at(-1)?.at)}>Tải thêm</GlassButton></div>}
+    {more && <div className={styles.actions}><GlassButton disabled={busy} onClick={() => load({}, rows.at(-1))}>Tải thêm</GlassButton></div>}
   </section>;
 }

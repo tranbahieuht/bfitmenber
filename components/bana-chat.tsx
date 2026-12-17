@@ -20,11 +20,13 @@ const phaseLabels: Partial<Record<OrbPhase, string>> = {
   listening: 'Đang lắng nghe', thinking: 'Đang xem lịch', responding: 'Đang phản hồi',
   updating: 'Đang lưu thay đổi', completed: 'Đã cập nhật lịch trình', error: 'BANA chưa thể phản hồi',
 };
-const finished = { applied: 'Đã áp dụng vào lịch trình', dismissed: 'Đã bỏ qua', undone: 'Đã hoàn tác', stale: 'Lịch đã thay đổi. Hãy gửi lại yêu cầu.' };
+const finished = { pending: 'Chờ người phụ trách duyệt. Lịch chưa thay đổi.', rejected: 'Người phụ trách đã từ chối. Lịch được giữ nguyên.', applied: 'Đã áp dụng vào lịch trình', dismissed: 'Đã bỏ qua', undone: 'Đã hoàn tác', stale: 'Chưa thể áp dụng. Lịch đã thay đổi hoặc đề xuất đã hết hạn.' };
 type Result = keyof typeof finished;
 
 interface ChatMessageProps {
   entry: ChatEntry;
+  manualReview?: boolean;
+  onEdit?: () => void;
   decision?: Result;
   canUndo: boolean;
   processing?: boolean;
@@ -37,7 +39,7 @@ interface ChatMessageProps {
   onSaveTasks?: (id: string) => Promise<boolean>;
 }
 
-export function ChatMessage({ entry, decision, canUndo, processing, onDecision, onUndo, taskSaved, onSaveTasks,
+export function ChatMessage({ entry, manualReview, onEdit, decision, canUndo, processing, onDecision, onUndo, taskSaved, onSaveTasks,
   taskSchedule, taskScheduleDecision, canUndoTask }: ChatMessageProps) {
   const draft = entry.proposal;
   const taskDraft = entry.taskDraft;
@@ -50,7 +52,7 @@ export function ChatMessage({ entry, decision, canUndo, processing, onDecision, 
   async function previewTasks() {
     if (!taskDay) return;
     setTaskError('');
-    const result = await lifeCommand({ type: 'tasks.preview', day: taskDay }, undefined, true);
+    const result = await lifeCommand({ type: 'tasks.preview', day: taskDay, draftId: taskDraft?.id }, undefined, true);
     if (result?.plan && result.planKey && result.account) {
       setTaskPreview({ plan: result.plan, key: result.planKey, revision: result.account.revision });
     } else setTaskError(result?.issue ?? 'Chưa xem trước được. Hãy thử lại.');
@@ -64,6 +66,7 @@ export function ChatMessage({ entry, decision, canUndo, processing, onDecision, 
         <p>{entry.text}</p>
         {draft && (
           <div className="schedule-proposal">
+            <strong>{formatDay(draft.day)}{!decision && ' · Đang đề xuất'}</strong>
             <ul>
               {draft.changes.map(({ before, after }) => (
                 <li key={after.id}>
@@ -76,12 +79,14 @@ export function ChatMessage({ entry, decision, canUndo, processing, onDecision, 
             {decision ? (
               <div className="proposal-result" role="status">
                 {decision === 'applied' && <Check size={15} aria-hidden="true" />}<span>{finished[decision]}</span>
+                {decision === 'stale' && onEdit && <GlassButton disabled={processing} onClick={onEdit}>Xem lại yêu cầu</GlassButton>}
                 {canUndo && decision === 'applied' && <GlassButton disabled={processing} onClick={() => onUndo(draft.day)}><RotateCcw size={13} />Hoàn tác</GlassButton>}
               </div>
             ) : (
               <div className="proposal-actions">
-                <GlassButton className="button-bright" disabled={processing} onClick={() => onDecision(draft, true)}>Áp dụng</GlassButton>
-                <GlassButton disabled={processing} onClick={() => onDecision(draft, false)}>Bỏ qua</GlassButton>
+                <GlassButton className="button-bright" disabled={processing} onClick={() => onDecision(draft, true)}>{manualReview ? 'Gửi duyệt' : 'Áp dụng'}</GlassButton>
+                {onEdit && <GlassButton disabled={processing} onClick={onEdit}>Chỉnh lại</GlassButton>}
+                <GlassButton disabled={processing} onClick={() => onDecision(draft, false)}>Giữ lịch cũ</GlassButton>
               </div>
             )}
           </div>
@@ -90,24 +95,27 @@ export function ChatMessage({ entry, decision, canUndo, processing, onDecision, 
           <ul>{taskDraft.tasks.map((task, index) => <li key={index}><strong>{task.title}</strong>
             <span>{formatDay(task.day)} · {task.start === undefined ? 'Giờ linh hoạt' : clock(task.start)}
               {' · '}{task.duration ? formatDuration(task.duration) : 'Chưa có thời lượng'}
+              {task.travel > 0 && ` · Di chuyển ${formatDuration(task.travel)} trước đó`}
               {task.deadline !== undefined && ` · Trước ${clock(task.deadline)}`}</span></li>)}</ul>
+          {taskScheduleDecision && taskScheduleDecision !== 'applied' && <p role="status">{finished[taskScheduleDecision]}</p>}
           {taskSaved ? <div className="proposal-actions">
-            <a className="glass-button" href={`#lich-trinh?ngay=${taskDay}${taskScheduleDecision === 'applied' ? '' : '&xep=1'}`}>Mở TimeLife</a>
-            {canPlanHere && !taskPreview && taskScheduleDecision !== 'applied' && <GlassButton disabled={processing || savingTasks} onClick={async () => {
+            <a className="glass-button" href={`#lich-trinh?ngay=${taskDay}${taskScheduleDecision === 'applied' || taskScheduleDecision === 'pending' ? '' : '&xep=1'}`}>Mở TimeLife</a>
+            {canPlanHere && !taskPreview && taskScheduleDecision !== 'applied' && taskScheduleDecision !== 'pending' && <GlassButton disabled={processing || savingTasks} onClick={async () => {
               setSavingTasks(true);
               try { await previewTasks(); } finally { setSavingTasks(false); }
             }}>Xem lịch đề xuất</GlassButton>}
           </div> :
-            onSaveTasks && <GlassButton disabled={processing || savingTasks} className="button-bright" onClick={async () => {
+            onSaveTasks && !taskPreview && <GlassButton disabled={processing || savingTasks} className="button-bright" onClick={async () => {
               setSavingTasks(true);
               try {
-                if (await onSaveTasks(taskDraft.id) && canPlanHere) await previewTasks();
+                if (canPlanHere) await previewTasks();
+                else await onSaveTasks(taskDraft.id);
               } finally { setSavingTasks(false); }
             }}>{savingTasks ? 'Đang xử lý…' : canPlanHere ? 'Xem lịch đề xuất' : 'Lưu các công việc'}</GlassButton>}
           {taskPreview && taskScheduleDecision !== 'applied' && <div>
             <strong>{taskPreview.plan.status === 'infeasible' ? 'Chưa đủ thời gian để xếp lịch' : 'Lịch đề xuất'}</strong>
             <ul>{taskPreview.plan.changes.map(({ after }) => <li key={after.id}><strong>{after.title}</strong><span>{clock(after.start)} – {clock(after.start + after.duration)}</span></li>)}
-              {taskPreview.plan.unscheduled.map(task => <li key={task.id}><strong>{task.title}</strong><span>Chưa xếp được</span></li>)}</ul>
+              {taskPreview.plan.unscheduled.map(task => <li key={task.id}><strong>{task.title}</strong><span>{({ capacity: 'Không đủ giờ trống', duration: 'Thiếu thời lượng', dependency: 'Chờ việc trước', protected: 'Cần nghỉ hoặc có giới hạn vận động' })[task.reason]}</span></li>)}</ul>
             {taskDay && taskPreview.plan.status !== 'infeasible' && taskPreview.plan.changes.length > 0 && <GlassButton
               disabled={processing || savingTasks} className="button-bright" onClick={async () => {
                 setSavingTasks(true);
@@ -120,7 +128,8 @@ export function ChatMessage({ entry, decision, canUndo, processing, onDecision, 
                     setTaskError(result?.issue ?? 'Lịch đã thay đổi. Hãy xem lại bản đề xuất.');
                   } else setTaskPreview(undefined);
                 } finally { setSavingTasks(false); }
-              }}>Áp dụng lịch</GlassButton>}
+              }}>{manualReview ? 'Gửi duyệt lịch' : 'Áp dụng lịch'}</GlassButton>}
+            <GlassButton disabled={processing || savingTasks} onClick={() => setTaskPreview(undefined)}>Đóng bản xem trước</GlassButton>
           </div>}
           {taskSchedule && taskScheduleDecision === 'applied' && <div>
             <p role="status">Đã áp dụng vào lịch trình</p>
@@ -145,6 +154,7 @@ interface Dictation extends EventTarget {
 }
 
 interface ChatProps {
+  manualReview?: boolean;
   phase: OrbPhase;
   entries: ChatEntry[];
   decisions: Record<string, Result>;
@@ -177,7 +187,7 @@ interface ChatProps {
 }
 
 export function BanaChat({
-  phase, entries, decisions, undoIds, day, threadKey, apiConnected, initialPrompt, quickPrompt, unavailable, pending, otherRequest, stage,
+  phase, entries, manualReview, decisions, undoIds, day, threadKey, apiConnected, initialPrompt, quickPrompt, unavailable, pending, otherRequest, stage,
   workspace, onStop, onRetry, onSend, onDecision, onUndo, onClear, savedTaskDrafts, onSaveTasks, taskSchedules,
 }: ChatProps) {
   const [input, setInput] = useState(initialPrompt ?? '');
@@ -209,11 +219,24 @@ export function BanaChat({
     if (area && (stickToLatest.current || sent)) area.scrollTop = area.scrollHeight;
   }, [entries, decisions, busy, threadKey]);
 
+  // Keep the most recent actions reachable when a mobile keyboard or reflow
+  // shrinks the conversation, without pulling someone away from earlier messages.
+  useLayoutEffect(() => {
+    const area = historyRef.current;
+    if (!area) return;
+    const observer = new ResizeObserver(() => {
+      if (stickToLatest.current) area.scrollTop = area.scrollHeight;
+    });
+    observer.observe(area);
+    return () => observer.disconnect();
+  }, [hasHistory, threadKey]);
+
   useEffect(() => () => { speech.current?.abort(); }, []);
 
   function send(event: FormEvent) {
     event.preventDefault();
     if (!input.trim() || blocked) return;
+    stickToLatest.current = true;
     onSend(input.trim());
     setInput('');
     setTray(undefined);
@@ -309,7 +332,10 @@ export function BanaChat({
             }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ duration: timing.hover }}>
             {entries.map(entry => {
               const taskSchedule = entry.taskDraft && taskSchedules?.[entry.taskDraft.id];
-              return <ChatMessage key={entry.id} entry={entry} decision={entry.proposal && decisions[entry.proposal.id]} canUndo={Boolean(entry.proposal && undoIds.includes(entry.proposal.id))}
+              const source = entry.proposal && entries.find(item => item.id === entry.replyTo)?.text;
+              const meeting = entry.proposal?.changes.find(change => change.after.kind === 'meeting' && !change.before)?.after;
+              const editText = meeting ? `Ngày ${entry.proposal!.day} họp từ ${clock(meeting.start)} đến ${clock(meeting.start + meeting.duration)}` : source;
+              return <ChatMessage key={entry.id} entry={entry} manualReview={manualReview} onEdit={editText ? () => choosePrompt(editText) : undefined} decision={entry.proposal && decisions[entry.proposal.id]} canUndo={Boolean(entry.proposal && undoIds.includes(entry.proposal.id))}
               taskSaved={Boolean(entry.taskDraft && savedTaskDrafts?.[entry.taskDraft.id])} onSaveTasks={onSaveTasks}
               taskSchedule={taskSchedule} taskScheduleDecision={taskSchedule && decisions[taskSchedule.id]} canUndoTask={Boolean(taskSchedule && undoIds.includes(taskSchedule.id))}
               processing={blocked}
@@ -338,12 +364,12 @@ export function BanaChat({
         <form className="composer" onSubmit={send}>
           <GlassButton className="add-prompt" aria-label="Gợi ý tin nhắn" aria-expanded={tray === 'prompts'} onClick={() => setTray(tray === 'prompts' ? undefined : 'prompts')}><Plus size={22} strokeWidth={1.7} /></GlassButton>
           <label className="sr-only" htmlFor="bana-input">Nhắn với BANA</label>
-          {workspace ? <textarea ref={node => { inputRef.current = node; }} id="bana-input" rows={1} value={input} onChange={event => setInput(event.target.value)} maxLength={500}
+          {workspace ? <textarea enterKeyHint="send" ref={node => { inputRef.current = node; }} id="bana-input" rows={1} value={input} onChange={event => setInput(event.target.value)} maxLength={500}
             placeholder="Nhắn BANA…" onKeyDown={event => {
               if (event.key !== 'Enter' || event.shiftKey || event.nativeEvent.isComposing) return;
               event.preventDefault();
               event.currentTarget.form?.requestSubmit();
-            }} /> : <input ref={node => { inputRef.current = node; }} id="bana-input" type="text" value={input}
+            }} /> : <input ref={node => { inputRef.current = node; }} id="bana-input" enterKeyHint="send" type="text" value={input}
               onChange={event => setInput(event.target.value)} maxLength={500} placeholder="Nhắn BANA…" autoComplete="off" />}
           <button className="icon-plain voice-button" type="button" onClick={dictate} aria-label={recording ? 'Dừng ghi âm' : 'Nhập bằng giọng nói'} aria-pressed={recording}>
             {recording ? <Square size={16} fill="currentColor" /> : <Mic size={19} strokeWidth={1.8} />}

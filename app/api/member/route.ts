@@ -10,7 +10,7 @@ import { mondayOf } from '../../../lib/plan';
 import type { LogEntry } from '../../../lib/server/audit';
 import { readJson, withAccountStorage } from '../../../lib/server/http';
 import { attachProgram, buildProgram, hasUpcomingProgram, nextProgramStart, profileIssue } from '../../../lib/onboarding';
-import { decideSchedule, reverseSchedule } from '../../../lib/member-actions';
+import { decideSchedule, elapsedChange, requestScheduleReview, reverseSchedule } from '../../../lib/member-actions';
 import { localDay, localMinute } from '../../../lib/plan';
 import { manualEditsAllowed } from '../../../lib/server/member-program';
 import { saveWorkBlock } from '../../../lib/work-block';
@@ -57,7 +57,7 @@ const PUTHandler = async (request: NextRequest) => {
   const zone = lifeTimeZone(account.state.life);
   const now = new Date();
   const today = localDay(zone, now);
-  if (!manualEditsAllowed(account.state, incoming, today, +now)) {
+  if (!manualEditsAllowed(account.state, incoming, today, +now, localMinute(zone, now))) {
     return NextResponse.json({ error: 'Thay đổi chạm vào lịch cố định, giờ nghỉ hoặc nội dung chương trình được bảo vệ.', account }, { status: 422, headers });
   }
   // Server-owned sections are never replaced by a whole-state client write.
@@ -100,7 +100,11 @@ const PATCHHandler = async (request: NextRequest) => {
     state = { ...state, support: { ...state.support, shareCare: action.share, consentAt: +now,
       profileChange: action.share ? state.support?.profileChange : undefined } };
     if (!action.share && state.coach) {
-      state = stampLocks({ ...state, coach: { ...state.coach, mode: 'HYBRID', locks: [], guidance: undefined, instructions: undefined,
+      const decisions = { ...state.decisions };
+      for (const item of state.coach.proposals) {
+        if (item.status === 'pending' && item.schedule && item.operation !== 'undo') decisions[item.schedule.id] = 'dismissed';
+      }
+      state = stampLocks({ ...state, decisions, coach: { ...state.coach, mode: 'HYBRID', locks: [], guidance: undefined, instructions: undefined,
         proposals: state.coach.proposals.filter(item => item.status !== 'pending'), updatedAt: +now } }, +now);
     }
     logs.push({ actor: 'member', source: 'MEMBER', event: 'consent.care', outcome: 'info',
@@ -178,16 +182,23 @@ const PATCHHandler = async (request: NextRequest) => {
   } else if (action.action === 'work-block') {
     const result = saveWorkBlock(state, action.day, today, currentMinute, action, +now);
     if ('error' in result) return NextResponse.json({ issue: result.error }, { headers });
-    state = result.state;
-    changedIds = result.moved;
+    if (coachMode(state) === 'MANUAL' && result.draft) {
+      state = requestScheduleReview(state, result.draft, result.state.days[action.day], +now);
+      pendingReview = true;
+    } else {
+      state = result.state;
+      changedIds = result.moved;
+    }
     if (state === account.state) return NextResponse.json({ account, changedIds }, { headers });
   } else if (action.action === 'decide') {
     const draft = state.issued?.[action.id];
+    if (state.decisions[action.id] === 'stale') {
+      return NextResponse.json({ account, decision: 'stale', error: 'Lịch đã thay đổi. Hãy xem lại yêu cầu trước khi áp dụng.' }, { status: 409, headers });
+    }
     if (state.decisions[action.id]) return NextResponse.json({ account, decision: 'duplicate' }, { headers });
     if (!draft) return NextResponse.json({ error: 'Đề xuất này đã hết hiệu lực. Bạn có thể hỏi lại BANA.' }, { status: 409, headers });
-    const elapsed = draft.day === today && draft.changes.some(({ before, after }) =>
-      after.start < currentMinute || before && before.start + before.duration <= currentMinute);
-    const result = decideSchedule(state, draft, action.accept, today, Date.now(), elapsed);
+    const result = decideSchedule(state, draft, action.accept, today, +now, elapsedChange(draft, today, currentMinute));
+    pendingReview = result.decision === 'pending';
     if (result.blocked) logs.push({ actor: 'BANA', source: 'BANA', event: 'chat.proposal', outcome: 'rejected',
       summary: `Ngày ${draft.day}: thay đổi không được áp dụng vì người phụ trách đã khóa (${result.blocked.scope}).` });
     const issued = { ...result.state.issued };
@@ -195,12 +206,22 @@ const PATCHHandler = async (request: NextRequest) => {
     state = { ...result.state, issued };
     decision = result.decision;
   } else {
-    const result = reverseSchedule(state, action.day, today, +now);
+    const result = reverseSchedule(state, action.day, today, +now, currentMinute);
     if (result.error) return NextResponse.json({ error: result.error }, { status: 409, headers });
-    state = result.state;
-    changedIds = result.draft?.changes.flatMap(change => change.before ? [change.before.id] : []);
+    if (coachMode(state) === 'MANUAL' && result.draft) {
+      if (state.coach?.proposals.some(item => item.status === 'pending' && item.operation === 'undo' && item.schedule?.id === result.draft!.id)) {
+        return NextResponse.json({ account, pendingReview: true }, { headers });
+      }
+      state = requestScheduleReview(state, result.draft, result.state.days[action.day], +now, 'undo');
+      pendingReview = true;
+    } else {
+      state = result.state;
+      changedIds = result.draft?.changes.flatMap(change => change.before ? [change.before.id] : []);
+    }
   }
-  state = addNotices(state, today, currentMinute, +now, action.action === 'work-block' && action.day === today || decision === 'applied');
+  if (pendingReview && action.action !== 'program') logs.push({ actor: 'member', source: 'MEMBER',
+    event: 'program.draft', outcome: 'pending', summary: 'Thành viên đề nghị điều chỉnh lịch. Chờ người phụ trách duyệt.' });
+  state = addNotices(state, today, currentMinute, +now, !pendingReview && action.action === 'work-block' && action.day === today || decision === 'applied');
   if (!await saveState(account, account.revision, state, receipt, { logs })) return conflict();
   return NextResponse.json({ account: { ...account, revision: account.revision + 1, state }, decision, changedIds, pendingReview }, { headers });
 }

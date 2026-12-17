@@ -1,6 +1,8 @@
 import { z } from 'zod';
-import { executeProgramIntent, localIntent, programTools, requestedDay, type ProgramContext, type ProgramIntent } from '../bana-program';
-import { plain, proposal, requestedTiming, type BanaResponse, type ChatEntry } from '../bana';
+import { localIntent, programTools, requestedDay, type ProgramContext, type ProgramIntent } from '../bana-program';
+import { plain, proposal, requestedTiming, type ChatEntry } from '../bana';
+import { answerIntent, pendingTurn, resumeTurn, type ConversationReply } from '../bana-conversation';
+import { lockFor } from '../coach';
 import { explicitSleep, requestsOverride, safetyResponse } from '../bana-safety';
 import { lifeTimeZone, type LifeTaskInput } from '../life-data';
 import { planFor } from '../member-data';
@@ -65,8 +67,7 @@ async function understand(context: ProgramContext, history: ChatEntry[], signal:
   // External interpretations may offer previews only for the requested civil date.
   if (intent.day !== payload.day) return local;
   if (intent.tool === 'meeting' || intent.tool === 'work') {
-    const input = [context.previousMessage, context.message].filter(Boolean).join(' ').replace(/\b\d{4}-\d{2}-\d{2}\b/g, '');
-    const timing = requestedTiming(plain(input));
+    const timing = requestedTiming(plain(context.message));
     if (timing.invalid) return local;
     const duration = timing.start !== undefined && timing.end !== undefined && timing.end > timing.start
       ? timing.end - timing.start : timing.duration;
@@ -75,7 +76,7 @@ async function understand(context: ProgramContext, history: ChatEntry[], signal:
   return intent;
 }
 
-type ExplicitRecord = Extract<LifeAction, { type: 'check-in' | 'memory.save' }>;
+type ExplicitRecord = Extract<LifeAction, { type: 'check-in' | 'memory.save' | 'memory.delete' }>;
 
 function recoveryOffer(context: ProgramContext, value: string) {
   const minutes = Number(value.match(/\b(?:co|con)\s+(\d{1,2})\s+phut\s+(?:ranh|nghi|thu gian)\b/)?.[1]);
@@ -96,7 +97,7 @@ function recoveryOffer(context: ProgramContext, value: string) {
 }
 
 export async function replyToMember(context: ProgramContext, history: ChatEntry[], signal: AbortSignal):
-  Promise<BanaResponse & { record?: ExplicitRecord; tasks?: LifeTaskInput[]; fallback?: boolean; requireApproval?: boolean }> {
+  Promise<ConversationReply & { record?: ExplicitRecord; tasks?: LifeTaskInput[]; fallback?: boolean }> {
   signal.throwIfAborted();
   const safety = safetyResponse(context.message);
   if (safety) return { text: safety };
@@ -106,23 +107,52 @@ export async function replyToMember(context: ProgramContext, history: ChatEntry[
     ? 'Mình đã ghi nhận thời lượng ngủ bạn chia sẻ. Hôm nay ưu tiên nghỉ và xem lại các buổi tập chưa bắt đầu.'
     : 'Mình đã ghi nhận thời lượng ngủ bạn chia sẻ.',
     record: { type: 'check-in', day: context.today, values: sleep } };
-  const normalized = plain(context.message);
-  const preferred = normalized.match(/\b(?:tu gio.*thich|hay nho.*thich|ghi nho.*thich)\b.*\b(?:tap|van dong)\b.*?\bbuoi\s+(sang|chieu|toi)\b/)?.[1];
-  if (preferred && !/\b(?:khong thich|khong muon|tranh)\b/.test(normalized)) {
+  const normalized = plain(context.message).trim();
+  const memory = context.member.life?.memories?.findLast(item => item.kind === 'movement' && item.active &&
+    item.scope === 'planning' && (!item.until || item.until >= context.today) &&
+    ['buổi sáng', 'buổi chiều', 'buổi tối', 'tránh buổi sáng'].includes(item.value));
+  if (/\b(?:xoa|quen|bo)\b.*\b(?:ghi nho|so thich)\b.*\b(?:tap|van dong)\b/.test(normalized) &&
+    !/\b(?:dung|khong)\b/.test(normalized)) {
+    return memory ? { text: 'Mình đã xóa ghi nhớ về giờ tập.', record: { type: 'memory.delete', id: memory.id } }
+      : { text: 'Bạn chưa có ghi nhớ về giờ tập đang được dùng.' };
+  }
+  const remember = /\b(?:tu gio|tu nay|hay nho|ghi nho)\b/.test(normalized) && !/\b(?:dung|khong|khoan) (?:ghi nho|luu)\b/.test(normalized);
+  const preferred = normalized.match(/\b(?:thich|muon|uu tien)\b.*\b(?:tap|van dong)\b.*?\b(?:buoi\s+)?(sang|chieu|toi)\b/)?.[1];
+  if (remember && preferred && !/\b(?:khong thich|khong muon|tranh|dung|khong xep)\b/.test(normalized)) {
     const preference = { sang: 'buổi sáng', chieu: 'buổi chiều', toi: 'buổi tối' }[preferred]!;
     return { text: `Mình đã ghi nhớ bạn thích tập vào ${preference}.`,
-      record: { type: 'memory.save', kind: 'movement', value: preference, scope: 'planning', active: true } };
+      record: { type: 'memory.save', id: memory?.id, kind: 'movement', value: preference, scope: 'planning', active: true } };
   }
-  if (/^(?:hay nho|ghi nho)\b.*\b(?:khong thich|tranh|khong muon)\b.*\b(?:tap|van dong)\b.*\bsang\b/.test(normalized)) {
+  if (remember && /\b(?:khong thich|tranh|khong muon|dung xep|dung sap xep|khong xep)\b.*\b(?:tap|van dong)\b.*\bsang\b/.test(normalized)) {
     return { text: 'Mình đã ghi nhớ ưu tiên tránh tập buổi sáng. Bạn có thể sửa hoặc xóa trong Cài đặt.',
-      record: { type: 'memory.save', kind: 'movement', value: 'tránh buổi sáng', scope: 'planning', active: true } };
+      record: { type: 'memory.save', id: memory?.id, kind: 'movement', value: 'tránh buổi sáng', scope: 'planning', active: true } };
+  }
+  const continuation = resumeTurn(context, history);
+  if (continuation && 'text' in continuation) return continuation;
+  if (continuation && 'intent' in continuation) {
+    return { ...answerIntent(context, continuation.intent), supersedes: continuation.supersedes, requireApproval: true };
+  }
+  if (/\b(?:ban qua|qua ban|ban ca ngay|hom nay ban|hn ban)\b/.test(normalized) && !/\d/.test(normalized)) {
+    return { text: 'Mình giữ nguyên lịch trước nhé. Bạn muốn dời việc nào hay tìm một khoảng nghỉ?' };
   }
   const rest = recoveryOffer(context, normalized);
   if (rest) return rest;
   if (/\b(?:hai|ba|bon|nam|[2-9])\s+deadline\b/.test(plain(context.message))) {
     return { text: 'Bạn cho mình tên và thời lượng dự kiến của từng việc nhé. Mình sẽ kiểm tra khoảng trống trước hạn.' };
   }
-  const tasks = intakeTasks(context);
+  const intake = continuation ?? intakeTasks(context);
+  if ('issue' in intake && intake.issue) return { text: intake.issue };
+  const tasks = intake.tasks;
+  for (const task of tasks) {
+    if (task.kind !== 'personal' || task.title !== 'Tập luyện') continue;
+    const { member } = context;
+    const now = context.at ?? Date.now();
+    const locked = lockFor(member, task.day, { id: '', category: 'movement' }, now) ||
+      planFor(member, task.day).activities.some(item => item.category === 'movement' && (item.locked || lockFor(member, task.day, item, now)));
+    if (locked || member.coach?.guidance === 'rest' || recoveryStatus(member, task.day) === 'rest' || member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim()) {
+      return { text: 'Mình chưa xếp thêm buổi tập vì lịch vận động đang được giữ hoặc có giới hạn cần tôn trọng. Bạn muốn mình chỉ xếp các việc còn lại không?' };
+    }
+  }
   const bed = minutesOf(context.member.profile?.sleepStart ?? '');
   const wake = minutesOf(context.member.profile?.sleepEnd ?? '');
   const awake = bed === undefined || wake === undefined ? 1440 : 1440 - (wake - bed + 1440) % 1440;
@@ -132,10 +162,16 @@ export async function replyToMember(context: ProgramContext, history: ChatEntry[
     return { text: 'Danh sách vượt quá thời gian còn lại sau khi giữ giờ ngủ. Bạn có thể chọn việc ưu tiên, chia phần hoặc chuyển việc sang ngày khác. Mình chưa áp dụng thay đổi nào.' };
   }
   if (tasks.some(task => (task.duration ?? 0) > 720)) return { text: 'Bạn có thể chia việc kéo dài hơn 12 giờ thành các phần để mình tìm khung phù hợp và giữ thời gian ăn, nghỉ.' };
-  if (tasks.length && tasks.every(task => lifeTaskSchema.safeParse(task).success)) {
-    return { text: tasks.every(task => task.duration) && totals.size === 1
+  if (tasks.length) {
+    if (tasks.some(task => !lifeTaskSchema.safeParse(task).success || task.day < context.today)) {
+      return { text: 'Bạn kiểm tra lại ngày, thời gian di chuyển và hạn chót nhé. Mình chưa xếp việc nào.' };
+    }
+    const index = tasks.findIndex(task => task.duration === undefined);
+    if (index !== -1) return { text: 'Bạn cần bao nhiêu phút cho “' + tasks[index].title + '”?',
+      pending: pendingTurn(context, { tool: 'tasks', index }), tasks, supersedes: continuation?.supersedes };
+    return { text: totals.size === 1
       ? 'Mình đã tách các việc. Bạn có thể xem lịch đề xuất tại đây trước khi áp dụng.'
-      : 'Mình đã tách các việc. Bạn có thể lưu vào TimeLife và bổ sung giờ hoặc thời lượng còn thiếu trước khi xếp lịch.', tasks };
+      : 'Mình đã tách các việc. Bạn có thể lưu vào TimeLife và xem lại theo từng ngày.', tasks, supersedes: continuation?.supersedes };
   }
   let intent: ProgramIntent;
   let fallback = false;
@@ -147,7 +183,7 @@ export async function replyToMember(context: ProgramContext, history: ChatEntry[
     fallback = true;
   }
   signal.throwIfAborted();
-  const reply = executeProgramIntent(context, intent);
+  const reply = answerIntent(context, intent);
   if (context.member.life?.communicationStyle === 'concise' && reply.proposal) {
     reply.text = reply.text.replace(/ (?:Bạn có thể xem và duyệt bên dưới|Bạn xem thay đổi bên dưới trước khi áp dụng)\.$/u, '');
   }

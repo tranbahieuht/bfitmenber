@@ -54,7 +54,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
   await once(mailServer, 'listening');
   const mailAddress = mailServer.address();
   assert(mailAddress && typeof mailAddress === 'object');
-  const env = { ...process.env, BFIT_DATA_DIR: dir, BFIT_POSTGRES_URL: '', DATABASE_URL: postgresUrl, VERCEL: postgres ? '1' : '',
+  const env = { ...process.env, BFIT_DATA_DIR: dir, BFIT_POSTGRES_URL: '', DATABASE_URL: postgresUrl, BFIT_POSTGRES_POOL_SIZE: '1', VERCEL: postgres ? '1' : '',
     BFIT_APP_ORIGIN: site, BFIT_BANA_URL: '', BFIT_BANA_TOKEN: '', BFIT_OPENAI_API_KEY: '', BFIT_OPENAI_MODEL: '',
     BFIT_RESET_MAIL_KEY: 'fixture-key', BFIT_RESET_MAIL_FROM: 'BFit Test <bfit@example.test>',
     BFIT_RESET_MAIL_TEST_URL: `http://127.0.0.1:${mailAddress.port}/send` };
@@ -146,31 +146,62 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
       assert.equal(migrated.prepare('SELECT revision FROM members WHERE id = ?').get(legacyId)?.revision, 4);
       migrated.close();
     }
+    const checkOnboarding = async () => {
+      for (const width of [320, 390, 768, 1366, 1440]) {
+        await page.setViewportSize({ width, height: 850 });
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `onboarding overflow at ${width}`);
+      }
+    };
     await page.getByLabel('Mục tiêu cụ thể').fill('Đi bộ đều và nghỉ đủ');
+    await page.getByRole('button', { name: '09:00 – 17:00' }).click();
+    assert.equal(await page.getByLabel('Nhịp làm việc').inputValue(), 'fixed');
+    await page.getByRole('button', { name: 'Thêm lịch cố định' }).click();
+    await page.getByLabel('Tên lịch cố định').fill('Đón con');
+    await page.getByLabel('Bắt đầu lịch cố định').fill('16:15');
+    await page.getByLabel('Kết thúc lịch cố định').fill('16:45');
+    await checkOnboarding();
     await page.getByRole('button', { name: 'Tiếp tục' }).click();
-    await page.getByLabel('Nhịp làm việc').selectOption('fixed');
-    await page.getByLabel('Bắt đầu làm việc').fill('09:00');
-    await page.getByLabel('Kết thúc làm việc').fill('17:00');
+    await page.getByRole('button', { name: '22:00 – 06:00' }).click();
+    await page.getByRole('button', { name: '07:00 · 12:00 · 19:00' }).click();
+    assert.equal(await page.getByLabel('Giờ đi ngủ').inputValue(), '22:00');
+    await page.getByRole('button', { name: 'Quay lại' }).click();
+    assert.equal(await page.getByLabel('Tên lịch cố định').inputValue(), 'Đón con');
+    assert.equal(await page.getByLabel('Bắt đầu làm việc').inputValue(), '09:00');
+    assert.equal(await page.getByLabel('Kết thúc làm việc').inputValue(), '17:00');
+    await page.getByRole('button', { name: 'Xóa lịch cố định' }).click();
     await page.getByRole('button', { name: 'Tiếp tục' }).click();
+    assert.equal(await page.getByLabel('Giờ thức dậy').inputValue(), '06:00');
+    assert.equal(await page.getByLabel('Bữa trưa', { exact: true }).inputValue(), '12:00');
+    await page.getByLabel('Bữa sáng', { exact: true }).fill('');
     await page.getByLabel('Giờ đi ngủ').fill('22:15');
     await page.getByLabel('Giờ thức dậy').fill('06:45');
     await page.getByLabel('Bữa trưa', { exact: true }).fill('12:00');
     await page.getByLabel('Bữa tối', { exact: true }).fill('19:00');
+    await page.getByText('Thông tin cá nhân hóa thêm', { exact: true }).click();
     const waterGoal = page.getByRole('spinbutton', { name: /Mục tiêu uống nước mỗi ngày/ });
     assert.match(await waterGoal.getAttribute('aria-describedby') ?? '', /hydration-help/);
     await page.getByText('Nhập số mililít (ml). Ví dụ, nếu mục tiêu là 1,5 lít thì nhập 1500.').waitFor();
     await waterGoal.fill('1500');
-    await page.getByRole('button', { name: 'Tiếp tục' }).click();
     await page.getByLabel('Số buổi bạn muốn mỗi tuần').selectOption('4');
-    await page.getByText('Thông tin cá nhân hóa thêm', { exact: true }).click();
     await page.getByLabel('Tuổi', { exact: true }).fill('32');
     await page.getByLabel('Chiều cao (cm)').fill('174');
     await page.getByLabel('Cân nặng (kg)').fill('72');
     await page.getByLabel('Phút có thể tập mỗi buổi').fill('12');
     await page.getByLabel('Cách nghỉ bạn thích').selectOption('music');
-    await page.getByRole('button', { name: 'Tiếp tục' }).click();
+    await checkOnboarding();
+    await page.getByRole('button', { name: 'Xem trước tuần đầu' }).click();
+    await page.getByRole('button', { name: 'Chỉnh thông tin' }).click();
+    assert.equal(await waterGoal.inputValue(), '1500');
+    await page.getByRole('button', { name: 'Xem trước tuần đầu' }).click();
+    await checkOnboarding();
+    assert.equal((await account()).state.weeks, undefined);
     await page.getByRole('button', { name: 'Xác nhận kế hoạch tuần' }).click();
-    await page.waitForURL('**/#suc-khoe');
+    await page.waitForURL('**/#hom-nay');
+    await page.getByRole('heading', { name: 'Lịch trình tiếp theo' }).waitFor();
+    await page.reload();
+    await page.getByRole('heading', { name: 'Lịch trình tiếp theo' }).waitFor();
+    assert.equal((await account()).state.profile.shareAiContext, false);
+    await page.goto(site + '/#suc-khoe');
     await page.getByText('Đi bộ đều và nghỉ đủ', { exact: true }).waitFor();
     assert.equal(await page.locator('#program-day-schedule button[aria-haspopup="dialog"]').count(), 4);
     const firstApproved = await account();
@@ -313,12 +344,19 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     await page.getByRole('link', { name: 'Mở TimeLife' }).click();
     assert.equal((await account()).state.life.tasks.length, 3);
     await page.getByText('Lịch chưa khả thi', { exact: true }).waitFor();
-    await page.getByText(/Việc cá nhân · Cần nhập thời lượng/).waitFor();
+    const pendingTask = (await account()).state.life.tasks[2];
+    assert.equal(pendingTask.kind, 'personal');
+    assert.equal(pendingTask.title, 'Đi chơi');
+    assert.equal(pendingTask.duration, undefined);
+    await page.getByText('Đi chơi · Cần nhập thời lượng', { exact: true }).waitFor();
 
     const reviewDay = shiftDay(next, 1);
     await page.goto(`${site}/#bana?ngay=${reviewDay}`);
     await send(`Ngày ${reviewDay} tôi học từ 7h15 đến 8h, làm việc 30 phút.`);
+    const beforePreview = await account();
     await page.getByRole('button', { name: 'Xem lịch đề xuất', exact: true }).click();
+    await page.getByRole('button', { name: 'Áp dụng lịch', exact: true }).waitFor();
+    assert.deepEqual((await account()).state.life.tasks, beforePreview.state.life.tasks);
     await page.getByRole('button', { name: 'Áp dụng lịch', exact: true }).click();
     await page.getByText('Đã áp dụng vào lịch trình', { exact: true }).waitFor();
     const inline = await account();
@@ -357,7 +395,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`BANA Beta full Me
     for (const [screen, heading] of Object.entries(screens)) {
       await page.goto(`${site}/#${screen}`);
       await page.getByRole('heading', { name: heading, exact: true, level: 1 }).waitFor();
-      for (const width of [320, 375, 390, 768, 1024, 1280, 1440, 1920]) {
+      for (const width of [320, 375, 390, 768, 1024, 1280, 1366, 1440, 1920]) {
         await page.setViewportSize({ width, height: 900 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false, `${screen} overflow at ${width}`);
       }

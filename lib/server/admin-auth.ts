@@ -154,7 +154,8 @@ export async function findAdmin(token?: string): Promise<Admin | undefined> {
   const [row] = await accountRows<{ id: string; email: string; role: AdminRole }>(
     `SELECT u.id, COALESCE(u.username, u.email) AS email, u.role FROM bfit_member.admin_users u JOIN bfit_member.admin_sessions s ON s.admin_id = u.id
      WHERE s.digest = $1 AND s.expires > $2 AND u.status = 'active'`, [digest(token), Date.now()]);
-  return row;
+  // SQLite returns null-prototype rows, which cannot cross a Server Component boundary.
+  return row && { id: row.id, email: row.email, role: row.role };
 }
 
 export function adminFromRequest(request: NextRequest) {

@@ -8,7 +8,7 @@ import type { LifeClock } from './life-service';
 import { lockFor } from '../coach';
 
 export function findWorkoutMove(member: MemberState, sourceDay: string, sourceId: string, clock: LifeClock): WorkoutPreview | undefined {
-  if (member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim()) return undefined;
+  if (member.coach?.guidance === 'rest' || member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim()) return undefined;
   const baseline = programBaseline(member, sourceDay);
   const current = planFor(member, sourceDay, clock.today);
   const before = current.activities.find(item => item.id === sourceId);
@@ -58,7 +58,7 @@ export function undoWorkoutMove(member: MemberState, id: string, clock: LifeCloc
     !sameActivity(placed, move.target) || !sameActivity(original, { ...move.before, skipped: true })) return undefined;
   if (!move.before.skipped && move.sourceDay >= clock.today) {
     const occupied = [...from.activities.filter(item => item.id !== original.id && !item.skipped), ...unavailableSlots(member, move.sourceDay, clock.today)];
-    if (occupied.some(item => overlaps(item, move.before)) || recoveryStatus(member, move.sourceDay) === 'rest' ||
+    if (member.coach?.guidance === 'rest' || occupied.some(item => overlaps(item, move.before)) || recoveryStatus(member, move.sourceDay) === 'rest' ||
       member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim() || move.sourceDay === clock.today && move.before.start < clock.minute) return undefined;
   }
   // Keep an elapsed workout marked as skipped; only an upcoming, still-valid slot is restored.

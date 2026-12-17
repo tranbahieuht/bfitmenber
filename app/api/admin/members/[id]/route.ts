@@ -7,7 +7,7 @@ import { addLock, adminSavePlans, decideProposal, draftProgram, removeLock, rest
 import { profileFields, type ProfileFields } from '../../../../../lib/member-support';
 import { canAccessMember, type Admin } from '../../../../../lib/server/admin-auth';
 import { adminError, adminHeaders, guardAdmin } from '../../../../../lib/server/admin-http';
-import { adminView, adminWrite, deleteMember, loadMember, markDeletion, memberSharing, memberVersions, readVersion, sendInvitation, sendPasswordReset, setAccess, sharedPhotos, type MemberRecord } from '../../../../../lib/server/admin-service';
+import { adminWrite, deleteMember, loadMember, markDeletion, memberDetail as detail, memberSharing, readVersion, sendInvitation, sendPasswordReset, setAccess, type MemberRecord } from '../../../../../lib/server/admin-service';
 import { logEvent, type LogEntry, type VersionEntry } from '../../../../../lib/server/audit';
 import { dateSchema, plan as planSchema } from '../../../../../lib/server/member-schema';
 import { readJson, withAccountStorage } from '../../../../../lib/server/http';
@@ -46,11 +46,6 @@ const schema = z.discriminatedUnion('action', [
 type Action = z.infer<typeof schema>;
 type Change = { state: MemberState; logs: Omit<LogEntry, 'memberId'>[]; version?: VersionEntry; warnings?: string[] };
 
-async function detail(record: MemberRecord) {
-  return { member: adminView(record), versions: record.state.support?.shareCare ? await memberVersions(record.id) : [], photos: await sharedPhotos(record),
-    sharePhotos: Boolean(record.state.body?.profile?.sharePhotos) };
-}
-
 function admin(entry: { event: string; summary: string; outcome?: LogEntry['outcome'] }): Omit<LogEntry, 'memberId'> {
   return { actor: 'admin', source: 'ADMIN', outcome: entry.outcome ?? 'ok', event: entry.event, summary: entry.summary };
 }
@@ -60,6 +55,7 @@ async function stateChange(actor: Admin, record: MemberRecord, action: Exclude<A
   const now = Date.now();
   const today = localDay(lifeTimeZone(record.state.life), new Date(now));
   const state = record.state;
+  if (record.status === 'locked') return { issue: 'Tài khoản đã tạm khóa. Hãy mở khóa trước khi chỉnh chương trình.', status: 403 };
   if (!state.support?.shareCare) return { issue: 'Thành viên chưa bật chia sẻ dữ liệu chăm sóc.', status: 403 };
   switch (action.action) {
     case 'profile.request': {
@@ -90,7 +86,7 @@ async function stateChange(actor: Admin, record: MemberRecord, action: Exclude<A
     case 'lock.add': {
       const result = addLock(state, action, actor.email, now);
       if ('issue' in result) return result;
-      return { state: result.state, logs: [admin({ event: 'program.lock', summary: `Khóa ${action.scope} ${result.lock.day}${action.until ? ` đến ${new Date(action.until).toISOString()}` : ''}: ${action.reason}` })] };
+      return { state: result.state, logs: [admin({ event: 'program.lock', summary: `Khóa ${action.scope} ${result.lock.day}${action.until ? ` đến ${new Date(action.until).toISOString()}` : ''}.` })] };
     }
     case 'lock.remove': {
       const next = removeLock(state, action.id, now);
@@ -102,7 +98,7 @@ async function stateChange(actor: Admin, record: MemberRecord, action: Exclude<A
       if ('issue' in result) return result;
       return { state: result.state, warnings: result.warnings,
         version: { actor: actor.email, source: 'ADMIN', reason: action.reason, before: result.before, after: result.after },
-        logs: [admin({ event: 'program.edit', summary: `Chỉnh ${Object.keys(action.days).length} ngày: ${action.reason}` })] };
+        logs: [admin({ event: 'program.edit', summary: `Điều chỉnh chương trình trong ${Object.keys(action.days).length} ngày.` })] };
     }
     case 'bana.regenerate': {
       const drafted = draftProgram(state, action.week, today, now, 'admin');
@@ -111,7 +107,7 @@ async function stateChange(actor: Admin, record: MemberRecord, action: Exclude<A
         return { issue: drafted.issue };
       }
       return { state: drafted.state, logs: [{ actor: 'BANA', source: 'BANA', event: 'program.draft', outcome: 'pending',
-        summary: `Tuần ${mondayOf(action.week)} (yêu cầu bởi ${actor.email}): ${drafted.proposal.summary}${drafted.proposal.issues.length ? ` · ${drafted.proposal.issues.length} lưu ý.` : ''}` }] };
+        summary: `Tuần ${mondayOf(action.week)} · ${Object.keys(drafted.proposal.days).length} ngày chờ duyệt · ${drafted.proposal.issues.length} lưu ý.` }] };
     }
     case 'proposal.decide': {
       const result = decideProposal(state, action.id, action.approve, actor.email, today, now, action.days);
@@ -142,7 +138,7 @@ const GETHandler = async (request: NextRequest, context: { params: Promise<{ id:
   if (actor instanceof NextResponse) return actor;
   if (request.nextUrl.searchParams.get('sharing') === '1') {
     const sharing = await memberSharing(id);
-    return sharing ? NextResponse.json(sharing, { headers: adminHeaders }) : adminError('Không tìm thấy thành viên.', 404);
+    return sharing ? NextResponse.json({ ...sharing, adminId: actor.id }, { headers: adminHeaders }) : adminError('Không tìm thấy thành viên.', 404);
   }
   const record = await loadMember(id);
   if (!record) return adminError('Không tìm thấy thành viên.', 404);
@@ -163,7 +159,7 @@ const PATCHHandler = async (request: NextRequest, context: { params: Promise<{ i
   if (!record) return adminError('Không tìm thấy thành viên.', 404);
   switch (action.action) {
     case 'status':
-      await setAccess(actor, id, action.status);
+      if (!await setAccess(actor, id, action.status)) return adminError('Không tìm thấy thành viên.', 404);
       return NextResponse.json(await detail((await loadMember(id))!), { headers: adminHeaders });
     case 'invite': {
       if (record.status !== 'invited') return adminError('Tài khoản đã được kích hoạt.', 409);
@@ -172,6 +168,7 @@ const PATCHHandler = async (request: NextRequest, context: { params: Promise<{ i
       return NextResponse.json({ ...(await detail(record)), invitation: sent }, { headers: adminHeaders });
     }
     case 'reset': {
+      if (actor.role !== 'owner') return adminError('Chỉ Super admin được tạo liên kết đặt lại mật khẩu.', 403);
       if (record.status === 'locked') return adminError('Hãy kích hoạt lại tài khoản trước.', 409);
       const reset = await sendPasswordReset(record.email);
       if (!reset) return adminError('Không tạo được liên kết đặt lại mật khẩu.', 409);
@@ -180,13 +177,13 @@ const PATCHHandler = async (request: NextRequest, context: { params: Promise<{ i
       return NextResponse.json({ ...(await detail(record)), reset }, { headers: adminHeaders });
     }
     case 'deletion':
-      await markDeletion(actor, id, action.requested);
+      if (!await markDeletion(actor, id, action.requested)) return adminError('Không tìm thấy thành viên.', 404);
       return NextResponse.json(await detail((await loadMember(id))!), { headers: adminHeaders });
     case 'delete':
       if (actor.role !== 'owner') return adminError('Chỉ quản trị viên chính được xóa tài khoản.', 403);
       if (!record.deletionRequestedAt) return adminError('Cần ghi nhận yêu cầu xóa trước khi xóa vĩnh viễn.', 409);
       if (action.confirmEmail.toLowerCase() !== record.email) return adminError('Nhập đúng email của thành viên để xác nhận.', 422);
-      await deleteMember(actor, record);
+      if (!await deleteMember(actor, record)) return adminError('Yêu cầu xóa hoặc thông tin tài khoản đã thay đổi. Hãy tải lại hồ sơ.', 409);
       return NextResponse.json({ deleted: true }, { headers: adminHeaders });
   }
   // Optimistic concurrency: an admin edit never overwrites a newer change by the member or BANA.

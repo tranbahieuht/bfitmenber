@@ -1,17 +1,19 @@
 import { Title } from '../../../../components/admin/admin-ui';
 import { MemberDirectory } from '../../../../components/admin/member-directory';
+import { DirectoryWatch } from '../../../../components/admin/directory-watch';
+import { listAdmins } from '../../../../lib/server/admin-auth';
 import { requireAdmin } from '../../../../lib/server/admin-page';
-import { listMembers } from '../../../../lib/server/admin-service';
+import { directoryVersion, listMembers } from '../../../../lib/server/admin-service';
 
 export const dynamic = 'force-dynamic';
-const filters = ['all', 'attention', 'active', 'invited', 'locked', 'supervised', 'deletion'] as const;
-
-export default async function Members({ searchParams }: { searchParams: Promise<{ loc?: string }> }) {
+export default async function Members() {
   const admin = await requireAdmin();
-  const { loc } = await searchParams;
-  const filter = filters.find(item => item === loc) ?? 'all';
+  const members = await listMembers(admin);
+  const coaches = admin.role === 'owner' ? (await listAdmins()).filter(item => item.role === 'coach' && item.status === 'active')
+    .map(({ id, email }) => ({ id, email })) : undefined;
   return <>
+    <DirectoryWatch adminId={admin.id} version={directoryVersion(admin, members)} />
     <Title title="Thành viên" detail="Tạo, tìm kiếm và quản lý tài khoản thành viên." />
-    <MemberDirectory initial={await listMembers(admin)} initialFilter={filter} />
+    <MemberDirectory rows={members} coaches={coaches} />
   </>;
 }

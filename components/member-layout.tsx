@@ -11,8 +11,9 @@ import type { BanaStage } from '../lib/bana-stream';
 import type { ProposalDecision } from '../lib/member-actions';
 import { autonomyOf, dailyProgramBaseline, planFor, type MemberProfile } from '../lib/member-data';
 import { freeSlots, unavailableSlots } from '../lib/timelife';
-import { accountChangeKey, isCurrentAccount, lifeCommand, memberCommand, navigateMember, refreshAccount, reportMemberError, sendMemberChat, updateMember, useAccount, useLocalMinute, useMember, useMemberError, useOnline, useToday } from '../lib/member-store';
+import { isCurrentAccount, lifeCommand, memberCommand, navigateMember, onMemberStorage, refreshAccount, reportMemberError, sendMemberChat, updateMember, useAccount, useLocalMinute, useMember, useMemberError, useOnline, useToday } from '../lib/member-store';
 import { lifeTimeZone, type ActivityFeedback, type LifeProfile } from '../lib/life-data';
+import { coachMode } from '../lib/coach';
 import type { WeeklyReview } from '../lib/onboarding';
 import type { WorkBlock } from '../lib/work-block';
 import {
@@ -77,8 +78,27 @@ function subscribePath(callback: () => void) {
 const emptyChat: ChatEntry[] = [];
 const emptyChanges: string[] = [];
 type ChatRequest = { day: string; thread: string; owner?: string; thinking: boolean; stage?: BanaStage };
+const waitingReview = 'Chờ người phụ trách duyệt. Lịch chưa thay đổi.';
 
 export function MemberLayout() {
+  const account = useAccount();
+  useEffect(() => {
+    const refresh = () => { void refreshAccount(); };
+    refresh();
+    window.addEventListener('focus', refresh);
+    window.addEventListener('online', refresh);
+    window.addEventListener('storage', onMemberStorage);
+    return () => {
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener('online', refresh);
+      window.removeEventListener('storage', onMemberStorage);
+    };
+  }, []);
+  // Drop all local drafts, pending chat requests and notifications when the session changes.
+  return <MemberWorkspace key={account?.id ?? 'guest'} />;
+}
+
+function MemberWorkspace() {
   const route = useSyncExternalStore(subscribePath, currentRoute, () => '');
   const [slug, params] = route.split('?');
   const view = slug === 'cai-dat' ? slug : navigation.find(item => item.id === slug)?.id ?? 'hom-nay';
@@ -90,7 +110,6 @@ export function MemberLayout() {
   const today = useToday(timeZone);
   const minute = useLocalMinute(timeZone);
   const tomorrow = nextDay(today);
-  const [isTomorrow, setIsTomorrow] = useState(false);
   const datedView = view === 'lich-trinh' || view === 'bana';
   const routeParams = new URLSearchParams(params);
   const requestedSection = routeParams.get('muc');
@@ -99,18 +118,19 @@ export function MemberLayout() {
   const optimizeDay = routeParams.get('xep') === '1';
   const programDay = routeParams.get('ngay');
   const requestedDay = datedView ? routeParams.get('ngay') : null;
-  const homeDay = isTomorrow ? tomorrow : today;
-  const day = validDay(requestedDay) ? requestedDay : view === 'hom-nay' || view === 'bana' ? homeDay : today;
+  const isTomorrow = view === 'hom-nay' && programDay === tomorrow;
+  const day = validDay(requestedDay) ? requestedDay : isTomorrow ? tomorrow : today;
   const plan = planFor(member, day, today);
   const thread = member.activeChats[day] ?? day;
   const entries = member.chats[thread] ?? emptyChat;
   const [notification, setNotification] = useState(false);
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback] = useState<{ text: string; undo?: { target: string; id: string; completed: boolean } }>();
   const [activity, setActivity] = useState<{ day: string; phase: OrbPhase; ids: string[] }>();
   const [pending, setPending] = useState<ChatRequest>();
   const [failed, setFailed] = useState<{ day: string; thread: string; owner?: string; entry: ChatEntry }>();
   const request = useRef<AbortController | null>(null);
   const proposalPending = useRef(false);
+  const toggling = useRef(new Set<string>());
   const phaseTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const content = useRef<HTMLElement>(null);
@@ -119,21 +139,10 @@ export function MemberLayout() {
   const page = !account || slug === 'tai-khoan' || resetPage ? 'tai-khoan' : slug === 'bat-dau' ? slug : view;
   useGlassPointer(shell);
 
-  useEffect(() => {
-    const refresh = () => { void refreshAccount(); };
-    const onStorage = (event: StorageEvent) => { if (event.key === accountChangeKey) refresh(); };
-    refresh();
-    window.addEventListener('focus', refresh);
-    window.addEventListener('online', refresh);
-    window.addEventListener('storage', onStorage);
-    return () => {
-      window.removeEventListener('focus', refresh);
-      window.removeEventListener('online', refresh);
-      window.removeEventListener('storage', onStorage);
-      request.current?.abort();
-      clearTimeout(phaseTimer.current);
-      clearTimeout(noticeTimer.current);
-    };
+  useEffect(() => () => {
+    request.current?.abort();
+    clearTimeout(phaseTimer.current);
+    clearTimeout(noticeTimer.current);
   }, []);
 
   const signedIn = Boolean(account);
@@ -158,10 +167,10 @@ export function MemberLayout() {
     };
   }, [online, remindersEnabled]);
 
-  function announce(text: string) {
+  function announce(text: string, undo?: { target: string; id: string; completed: boolean }) {
     clearTimeout(noticeTimer.current);
-    setFeedback(text);
-    noticeTimer.current = setTimeout(() => setFeedback(''), 4800);
+    setFeedback({ text, undo });
+    noticeTimer.current = setTimeout(() => setFeedback(undefined), undo ? 8000 : 4800);
   }
 
   function showPhase(target: string, phase: OrbPhase, ids: string[] = []) {
@@ -180,6 +189,7 @@ export function MemberLayout() {
     proposalPending.current = false;
     if (saved && saved.decision === 'applied') showPhase(draft.day, 'completed', draft.changes.map(change => change.after.id));
     else if (accept) showPhase(draft.day, saved ? 'idle' : 'error');
+    if (saved && saved.decision === 'pending') announce(waitingReview);
   }
 
   async function send(message: string, retryEntry?: ChatEntry) {
@@ -210,21 +220,26 @@ export function MemberLayout() {
   }
 
   async function undo(target = day) {
-    const result = await memberCommand<{ changedIds: string[] }>({ action: 'undo', day: target });
+    const result = await memberCommand<{ changedIds: string[]; pendingReview?: boolean }>({ action: 'undo', day: target });
+    if (result && result.pendingReview) { announce(waitingReview); return; }
     if (result) {
       showPhase(target, 'completed', result.changedIds);
       announce('Đã hoàn tác thay đổi trong lịch trình.');
     }
   }
 
-  async function toggleTaskOn(target: string, id: string) {
-    if (!target) return false;
+  async function toggleTaskOn(target: string, id: string, expected?: boolean) {
+    const key = `${target}/${id}`;
+    if (!target || target > today || toggling.current.has(key)) return false;
+    toggling.current.add(key);
     let completed: boolean | undefined;
+    const snapshot = planFor(member, target);
+    const before = [...snapshot.activities, ...snapshot.habits].find(item => item.id === id);
     const saved = await updateMember(previous => {
       const current = planFor(previous, target, today);
       const observed = new Set(current.observed);
       const toggle = <T extends { id: string; completed: boolean; category?: Activity['category'] }>(task: T): T => {
-        if (task.id !== id) return task;
+        if (task.id !== id || !before || task.completed !== (expected ?? before.completed)) return task;
         completed = !task.completed;
         if (task.category) observed.add(task.category);
         return { ...task, completed };
@@ -234,8 +249,10 @@ export function MemberLayout() {
       if (completed === undefined) return previous;
       const updated = { ...current, activities, habits, observed: [...observed] };
       return { ...previous, days: { ...previous.days, [target]: updated } };
-    });
-    if (saved && completed !== undefined) announce(completed ? 'Đã ghi nhận hoàn thành.' : 'Đã bỏ đánh dấu hoàn thành.');
+    }).finally(() => toggling.current.delete(key));
+    if (saved && completed !== undefined) announce(completed ? 'Đã ghi nhận hoàn thành.' : 'Đã bỏ đánh dấu hoàn thành.',
+      expected === undefined ? { target, id, completed } : undefined);
+    else if (saved) announce('Hoạt động đã thay đổi. Hãy xem lại trong lịch.');
     return saved && completed !== undefined;
   }
 
@@ -335,8 +352,9 @@ export function MemberLayout() {
   }
 
   async function saveWork(input: WorkBlock) {
-    const result = await memberCommand<{ issue?: string; changedIds?: string[] }>({ action: 'work-block', day, ...input });
+    const result = await memberCommand<{ issue?: string; changedIds?: string[]; pendingReview?: boolean }>({ action: 'work-block', day, ...input });
     if (!result) return 'Chưa lưu được công việc. Hãy thử lại.';
+    if (result.pendingReview) { announce(waitingReview); return; }
     const { issue, changedIds: moved = [] } = result;
     if (issue) return issue;
     if (moved.length) showPhase(day, 'completed', moved);
@@ -356,11 +374,15 @@ export function MemberLayout() {
   }
 
   async function saveProfile(profile: MemberProfile, start?: string, revision?: number, lifeProfile?: LifeProfile) {
-    return Boolean(await memberCommand(start ? { action: 'program', start, profile, lifeProfile } : { action: 'profile', profile, lifeProfile }, revision));
+    const result = await memberCommand<{ pendingReview?: boolean }>(start ? { action: 'program', start, profile, lifeProfile } : { action: 'profile', profile, lifeProfile }, revision);
+    if (result) announce(result.pendingReview ? waitingReview : start ? 'Đã lưu kế hoạch tuần đầu.' : 'Đã cập nhật hồ sơ.');
+    return Boolean(result);
   }
 
   async function startProgram(start: string, review: WeeklyReview, revision: number) {
-    return Boolean(await memberCommand({ action: 'program', start, review }, revision));
+    const result = await memberCommand<{ pendingReview?: boolean }>({ action: 'program', start, review }, revision);
+    if (result) announce(result.pendingReview ? waitingReview : 'Đã lưu kế hoạch tuần mới.');
+    return Boolean(result);
   }
 
   function exportData() {
@@ -378,7 +400,10 @@ export function MemberLayout() {
     else if (result) announce('Đã lưu phản hồi.');
   }
 
-  const next = nextActivity(planFor(member, today).activities, today, today, minute);
+  const yesterday = shiftDay(today, -1);
+  const overnight = planFor(member, yesterday).activities.find(item =>
+    !item.completed && !item.skipped && item.start + item.duration > 1440 + minute);
+  const next = overnight ?? nextActivity(planFor(member, today).activities, today, today, minute);
   const pendingHere = Boolean(pending && pending.day === day && pending.thread === thread && pending.owner === account?.id);
   const phase = pendingHere && pending?.thinking ? 'thinking' : activity?.day === day ? activity.phase : 'idle';
   const changed = activity?.day === day ? activity.ids : emptyChanges;
@@ -394,7 +419,12 @@ export function MemberLayout() {
   const checkIn = member.checkIns?.[day];
   const quickPrompt = checkIn === 'tired' ? 'Hôm nay tôi hơi mệt, hãy giúp tôi xem lại lịch.' : checkIn === 'busy' ? 'Lịch tiếp theo của mình là gì?' : undefined;
   const notices = member.life?.notices?.slice(0, 5) ?? [];
+  const manualReview = coachMode(member) === 'MANUAL';
+  const pendingReviews = member.coach?.proposals.filter(item => item.status === 'pending') ?? [];
   const schedules = new Map(member.history?.map(({ proposal }) => [proposal.id, proposal]));
+  for (const review of member.coach?.proposals ?? []) {
+    if (review.schedule && !schedules.has(review.schedule.id)) schedules.set(review.schedule.id, review.schedule);
+  }
   const taskSchedules = Object.fromEntries(Object.entries(member.life?.taskSchedules ?? {}).flatMap(([id, schedule]) => {
     const draft = schedules.get(schedule);
     return draft ? [[id, draft] as const] : [];
@@ -403,7 +433,7 @@ export function MemberLayout() {
     ? freeSlots([...plan.activities, ...unavailableSlots(member, day, today)], day === today ? minute : 0)
       .filter(([from, to]) => to - from >= 15).slice(0, 5) : [];
   const chat = (standalone: boolean) => <BanaChat key={`${account?.id ?? 'guest'}:${day}:${standalone ? promptId ?? '' : ''}`} phase={phase}
-    entries={entries} decisions={member.decisions} apiConnected={account?.banaMode === 'adapter' && Boolean(member.profile?.shareAiContext)}
+    entries={entries} decisions={member.decisions} manualReview={manualReview} apiConnected={account?.banaMode === 'adapter' && Boolean(member.profile?.shareAiContext)}
     savedTaskDrafts={member.life?.acceptedTaskDrafts} taskSchedules={taskSchedules} onSaveTasks={account ? async id => {
       const result = await lifeCommand({ type: 'task.import', draftId: id });
       if (result?.issue) announce(result.issue);
@@ -441,7 +471,8 @@ export function MemberLayout() {
                 {notification && (
                   <section className="glass-popover notification-popover" aria-labelledby="notification-title">
                     <div><h2 id="notification-title">Thông báo</h2><button className="icon-plain" type="button" aria-label="Đóng thông báo" onClick={() => setNotification(false)}><X size={18} /></button></div>
-                    <p>{next ? `Hôm nay, ${clock(next.start)} · ${next.title}` : 'Hôm nay hiện không có hoạt động sắp tới.'}</p>
+                    <p>{overnight ? `${overnight.title} · đến ${clock(overnight.start + overnight.duration)} hôm nay` :
+                      next ? `Hôm nay, ${clock(next.start)} · ${next.title}` : 'Hôm nay hiện không có hoạt động sắp tới.'}</p>
                     {notices.length > 0 && <ul className="member-notices">{notices.map(notice => <li key={notice.id}>
                       <a href={notice.href} onClick={() => { setNotification(false); void lifeCommand({ type: 'notices.read' }); }}>{notice.text}</a>
                     </li>)}</ul>}
@@ -451,20 +482,24 @@ export function MemberLayout() {
               </div>
             </header>
             <main ref={content} id="noi-dung" tabIndex={-1} className="page-content" data-page={page}>
-              {!online && <p className="connection-banner" role="status">{account ? 'Bạn đang ngoại tuyến. Bạn có thể xem lịch đã tải và lưu thay đổi khi kết nối lại.' : 'Bạn đang ngoại tuyến. Hãy kết nối để đăng nhập.'}</p>}
-              {syncError && <div className="connection-banner" role="alert"><span>{syncError}</span><GlassButton onClick={() => reportMemberError('')}>Đóng</GlassButton></div>}
-              {slug === 'tai-khoan' || resetPage || !account ? <MemberEntry account={account} resetToken={resetPage ? routeParams.get('ma') ?? '' : undefined} /> : slug === 'bat-dau' ? (
+              {!online && <p className="connection-banner" role="status">{account ? 'Bạn đang ngoại tuyến. Lịch đã tải vẫn xem được. Hãy kết nối lại trước khi lưu.' : 'Bạn đang ngoại tuyến. Hãy kết nối để đăng nhập.'}</p>}
+              {syncError && <div className="connection-banner" role="alert"><span>{syncError}</span>
+                <GlassButton onClick={() => void refreshAccount()}>Tải lại dữ liệu</GlassButton>
+                <GlassButton onClick={() => reportMemberError('')}>Đóng</GlassButton></div>}
+              {account === undefined ? loading() : slug === 'tai-khoan' || resetPage || !account ? <MemberEntry account={account} resetToken={resetPage ? routeParams.get('ma') ?? '' : undefined} /> : slug === 'bat-dau' ? (
                 account && <MemberOnboarding key={account.id} member={member} revision={account.revision} today={today} onConfirm={saveProfile} />
               ) : view === 'hom-nay' ? (
                 <>
-                  {account && !Object.keys(member.weeks ?? {}).length && <a href="#bat-dau" className="connection-banner">Cùng BANA thiết lập kế hoạch tuần <span aria-hidden="true">→</span></a>}
                   <div className="today-grid">
                     <NextActivity activities={plan.activities} day={day} today={today} tomorrow={tomorrow} changed={changed} minute={minute}
-                      onDay={selected => setIsTomorrow(selected === tomorrow)} onToggle={toggleTask} />
+                      carry={day === today ? overnight : undefined} onToggleCarry={id => toggleTaskOn(yesterday, id)}
+                      planned={Boolean(dailyProgramBaseline(member, day))} hasProgram={Boolean(Object.keys(member.weeks ?? {}).length)}
+                      reviewPending={pendingReviews.some(review => review.days[day])} manualReview={manualReview}
+                      onDay={selected => navigateMember(selected === tomorrow ? `hom-nay?ngay=${tomorrow}` : 'hom-nay')} onToggle={toggleTask} />
                     {chat(false)}
                   </div>
                   <PlanProgress plan={plan} baseline={dailyProgramBaseline(member, day)} isToday={!isTomorrow} />
-                  {account && today && <LifeCheckIn key={account.id} member={member} today={today} />}
+                  {!isTomorrow && today && <LifeCheckIn key={account.id} member={member} today={today} />}
                 </>
               ) : view === 'bana' ? (
                 chat(true)
@@ -472,13 +507,14 @@ export function MemberLayout() {
                 <div key={view} className="secondary-page">
                   {view === 'lich-trinh' && day && <><MemberCalendar key={`${account?.id ?? 'guest'}:${day}:${routeParams.get('sua') ?? ''}`}
                     day={day} today={today} activities={plan.activities} habits={plan.habits} changed={changed} availability={availability}
+                    manualReview={manualReview} pendingReviews={pendingReviews.filter(review => review.days[day])}
                     minute={minute} history={member.history?.filter(record => record.proposal.day === day) ?? []} editId={routeParams.get('sua')}
                     feedback={member.life?.feedback?.[day]} onFeedback={account && day <= today ? recordActivityFeedback : undefined}
                     onLock={id => void changeActivityStatus(id, 'lock')} onSkip={id => void changeActivityStatus(id, 'skip')}
                     hasUndo={Boolean(member.undo[day])} onUndo={() => void undo()} onToggle={toggleTask} onSave={saveActivity} onSaveWork={saveWork} onRemove={removeActivity}
                     onDay={selected => navigateMember(`lich-trinh?ngay=${selected}`)} />
                     {account && day >= today && <TimeLifeTasks key={`${account.id}:${day}:${optimizeDay}`} tasks={member.life?.tasks ?? []}
-                      day={day} revision={account.revision} autoPreview={optimizeDay} />}
+                      day={day} revision={account.revision} autoPreview={optimizeDay} manualReview={manualReview} />}
                   </>}
                   {view === 'suc-khoe' && (today && account !== undefined ? <WeeklyProgram key={account?.id ?? 'guest'} member={member} today={today}
                     requestedDay={validDay(programDay) ? programDay : undefined} revision={account?.revision}
@@ -502,7 +538,7 @@ export function MemberLayout() {
                         onSave={coachDraft => updateMember(previous => ({ ...previous, coachDraft }))} />
                     </section> : <>
                     {settingsSection === 'ho-so' && today && <AccountProfile key={account.id} member={member} email={account.email} today={today} />}
-                    {settingsSection !== 'ho-so' && <MemberSettings section={settingsSection} name={member.name} mode={autonomyOf(member)} protectedTime={member.protectedTime} accountEmail={account.email}
+                    {settingsSection !== 'ho-so' && <MemberSettings section={settingsSection} name={member.name} mode={autonomyOf(member)} manualReview={manualReview} protectedTime={member.protectedTime} accountEmail={account.email}
                     onName={async name => {
                       const saved = await updateMember(previous => ({ ...previous, name }));
                       if (saved) announce('Đã lưu tên hiển thị.');
@@ -523,7 +559,13 @@ export function MemberLayout() {
           </div>
         </div>
       </LayoutGroup>
-      <output className={`feedback-toast ${feedback ? 'toast-visible' : ''}`} role="status">{feedback}</output>
+      <div className={`feedback-toast ${feedback ? 'toast-visible' : ''}`}>
+        <output role="status">{feedback?.text}</output>
+        {feedback?.undo && <GlassButton onClick={() => {
+          const item = feedback.undo;
+          if (item) void toggleTaskOn(item.target, item.id, item.completed);
+        }}>Hoàn tác</GlassButton>}
+      </div>
     </MotionConfig>
   );
 }

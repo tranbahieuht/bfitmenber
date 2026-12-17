@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { adminError, adminHeaders, guardAdmin } from '../../../../lib/server/admin-http';
-import { createManagedMember, listMembers } from '../../../../lib/server/admin-service';
+import { createManagedMember, directoryVersion, listMembers } from '../../../../lib/server/admin-service';
 import { readJson, withAccountStorage } from '../../../../lib/server/http';
 import { usernamePattern } from '../../../../lib/server/identity';
 
@@ -19,7 +19,9 @@ const schema = z.object({
 const GETHandler = async (request: NextRequest) => {
   const admin = await guardAdmin(request);
   if (admin instanceof NextResponse) return admin;
-  return NextResponse.json({ members: await listMembers(admin) }, { headers: adminHeaders });
+  const members = await listMembers(admin);
+  return NextResponse.json(request.nextUrl.searchParams.get('permissions') === '1'
+    ? { version: directoryVersion(admin, members), adminId: admin.id } : { members }, { headers: adminHeaders });
 };
 
 const POSTHandler = async (request: NextRequest) => {

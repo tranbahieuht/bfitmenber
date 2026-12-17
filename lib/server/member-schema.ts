@@ -61,7 +61,7 @@ export const memberSchema = z.object({
   days: z.record(dateSchema, plan),
   chats: z.record(key, z.array(entry)),
   activeChats: z.record(dateSchema, key),
-  decisions: z.record(id, z.enum(['applied', 'dismissed', 'undone', 'stale'])),
+  decisions: z.record(id, z.enum(['applied', 'dismissed', 'undone', 'stale', 'pending', 'rejected'])),
   undo: z.record(dateSchema, proposal),
   history: z.array(z.object({ proposal, at: z.number().int().nonnegative(), undone: z.boolean().optional() })).optional(),
   checkIns: z.record(dateSchema, z.enum(['busy', 'balanced', 'tired'])).optional(),

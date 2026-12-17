@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { canAccessMember, createAdmin, setAdminStatus, setAssignment } from '../../../../lib/server/admin-auth';
+import { canAccessMember, createAdmin, listAdmins, setAdminStatus, setAssignment } from '../../../../lib/server/admin-auth';
 import { adminError, adminHeaders, guardAdmin } from '../../../../lib/server/admin-http';
 import { logEvent } from '../../../../lib/server/audit';
 import { readJson, withAccountStorage } from '../../../../lib/server/http';
@@ -36,6 +36,8 @@ const POSTHandler = async (request: NextRequest) => {
     return NextResponse.json({ ok: true }, { headers: adminHeaders });
   }
   if (!await canAccessMember(admin, action.memberId)) return adminError('Không tìm thấy thành viên.', 404);
+  const coach = (await listAdmins()).find(item => item.id === action.adminId && item.role === 'coach');
+  if (!coach || action.assigned && coach.status !== 'active') return adminError('Hãy chọn người phụ trách đang hoạt động.', 409);
   await setAssignment(action.adminId, action.memberId, action.assigned);
   await logEvent({ memberId: action.memberId, actor: admin.email, source: 'ADMIN', event: 'admin.assign', outcome: 'ok',
     summary: action.assigned ? 'Phân công người phụ trách.' : 'Bỏ phân công người phụ trách.' });

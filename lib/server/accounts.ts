@@ -3,7 +3,7 @@ import type { NextRequest } from 'next/server';
 import { initialMember, type MemberAccount, type MemberState } from '../member-data';
 import { accountRows, accountTransaction, redeemPasswordReset, writeAccountState, type Receipt } from './account-storage';
 import { changedProgramDays, snapshotDays, stampLocks } from '../coach';
-import { writeLog, writeVersion, type LogEntry, type VersionEntry } from './audit';
+import { anonymizeMemberLogs, writeLog, writeVersion, type LogEntry, type VersionEntry } from './audit';
 import { blockedAccess, parseIdentifier } from './identity';
 import { writeSummary } from './member-summary';
 
@@ -92,7 +92,8 @@ export async function issuePasswordReset(email: string, minutes = 30) {
   const now = Date.now();
   await accountRows('DELETE FROM bfit_member.password_resets WHERE expires <= $1', [now]);
   const rows = await accountRows(`INSERT INTO bfit_member.password_resets (member_id, digest, expires)
-    SELECT id, $2, $3 FROM bfit_member.members WHERE email = $1
+    SELECT m.id, $2, $3 FROM bfit_member.members m WHERE m.email = $1
+      AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = m.id AND a.status = 'locked')
     ON CONFLICT(member_id) DO UPDATE SET digest = excluded.digest, expires = excluded.expires
     RETURNING member_id`, [email, digest(token), now + minutes * 60_000]);
   return rows.length ? token : undefined;
@@ -166,10 +167,15 @@ export function allowAccountAction(member: string, scope: 'chat' | 'life' | 'pho
 }
 
 export async function removeAccount(account: MemberAccount, token: string, verifier: string) {
-  const rows = await accountRows(`DELETE FROM bfit_member.members WHERE id = $1 AND verifier = $4 AND EXISTS
-    (SELECT 1 FROM bfit_member.sessions WHERE member_id = $1 AND digest = $2 AND expires > $3) RETURNING id`,
+  return accountTransaction(async query => {
+    const rows = await query(`SELECT m.id FROM bfit_member.members m WHERE m.id = $1 AND m.verifier = $4 AND EXISTS
+      (SELECT 1 FROM bfit_member.sessions WHERE member_id = $1 AND digest = $2 AND expires > $3) FOR UPDATE OF m`,
     [account.id, digest(token), Date.now(), verifier]);
-  return Boolean(rows.length);
+    if (!rows.length) return false;
+    await anonymizeMemberLogs(query, account.id);
+    await query('DELETE FROM bfit_member.members WHERE id = $1', [account.id]);
+    return true;
+  });
 }
 
 export function authorizedOrigin(request: NextRequest) {

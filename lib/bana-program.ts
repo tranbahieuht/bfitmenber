@@ -4,7 +4,7 @@ import { programContent, stageProgramForDay } from './onboarding';
 import { clock, formatDay, formatDuration, isPending, isProtected, isSleep, mondayOf, ordered, overlaps, progress, shiftDay, validDay, type Activity } from './plan';
 import { freeSlots, unavailableSlots } from './timelife';
 import { mealGuidance, nutritionReference, recoveryStatus, relaxationSuggestion } from './wellness';
-import { saveWorkBlock, usesWorkBlock } from './work-block';
+import { saveWorkBlock, usesWorkBlock, workFrames } from './work-block';
 
 type Target = { activityId?: string; title?: string; category?: 'movement' | 'nutrition'; from?: number };
 export type ProgramIntent =
@@ -24,7 +24,7 @@ export interface ProgramContext {
   today: string;
   minute: number;
   message: string;
-  previousMessage?: string;
+  at?: number;
 }
 
 export function requestedDay(message: string, day: string, today: string) {
@@ -32,38 +32,46 @@ export function requestedDay(message: string, day: string, today: string) {
   if (validDay(explicit)) return explicit;
   const value = plain(message);
   if (/\bngay kia\b/.test(value)) return shiftDay(today, 2);
-  if (/\b(?:ngay mai|mai toi|sang mai|chieu mai|toi mai)\b/.test(value)) return shiftDay(today, 1);
+  if (/\bmai\b/.test(value)) return shiftDay(today, 1);
   if (/\btuan sau\b/.test(value)) return shiftDay(mondayOf(today), 7);
-  return /\b(?:hom nay|hn|toi nay|chieu nay|sang nay)\b/.test(value) ? today : day;
+  return /\b(?:hn|(?:hom|toi|chieu|sang|trua) (?:nay|ni))\b/.test(value) ? today : day;
 }
 
 export function localIntent(context: ProgramContext): ProgramIntent {
-  const followUp = context.previousMessage && /^(?:\s*(?:luc|vao|trong|con|sang)\s+)?\d[\d\s:h]+(?:\s*(?:phut|gio|toi|sang|chieu))?\s*[.!]?$/.test(plain(context.message));
-  const input = followUp ? `${context.previousMessage} ${context.message}` : context.message;
+  const input = context.message;
   const day = requestedDay(input, context.day, context.today);
   const value = plain(input.replace(/\b\d{4}-\d{2}-\d{2}\b/g, '')).replace(/(\d)\s*p\b/g, '$1 phut');
   const timing = requestedTiming(value);
   const name = input.match(/[“"]([^”"]{1,80})[”"]/)?.[1].trim();
   const category = /\b(?:bua|an trua|an toi|an sang)\b/.test(value) ? 'nutrition'
-    : /\b(?:van dong|buoi tap|tap luyen|di bo)\b/.test(value) ? 'movement' : undefined;
-  const move = /\b(?:doi|chuyen|lui|rui)\b/.test(value);
-  const shortening = /\b(?:rut ngan|con|chi co|chi con)\b/.test(value) && timing.duration !== undefined;
-  const fromTo = timing.end !== undefined && /\btu\b.+\b(?:den|toi|sang)\b/.test(value);
-  if (timing.invalid) return { tool: 'clarify', day };
-  if (/\b(?:cuoc hop|meeting|hop dot xuat|hop luc|hop tu)\b/.test(value) && !move) {
-    const movement = value.match(/\b(?:chi con|chi co|con)\s+(\d{1,2})\s*phut\s*(?:de\s+)?(?:van dong|tap luyen|di bo)\b/);
+    : /\b(?:van dong|tap|gym|di bo)\b/.test(value) ? 'movement' : undefined;
+  const move = /\b(?:doi|chuyen|lui|rui)\b/.test(value) && Boolean(category || name || /\b(?:cuoc hop|lam them|lich hoc|lam viec|hop)\b/.test(value));
+  const shortening = asksToShorten(value) && (timing.duration !== undefined || /\brut ngan\b/.test(value));
+  const fromTo = timing.end !== undefined && /\b(?:den|toi|sang)\b|[–—-]/.test(value);
+  if (timing.invalid || isNegativeRequest(value)) return { tool: 'clarify', day };
+  // A duration cap followed by "được không" asks for a shorter option.
+  // Keep availability questions and past activity reports read-only.
+  if (category === 'movement' && shortening && durationLimit(value)) {
+    if (/\b(?:da|hom qua|xong|xem|kiem tra|lich|hop|hoc|lam viec)\b/.test(value)) return { tool: 'schedule', day, topic: 'day' };
+    return { tool: 'shorten', day, category, duration: timing.duration, from: timing.start };
+  }
+  if (/\b(?:hop|lam viec|hoc|tap|lich)\b/.test(value) && /\b(?:xem|kiem tra|lich gi|khi nao|may gio|luc nao|co .+ khong|tiep theo|ke tiep|sap toi|hop xong)\b/.test(value) &&
+    !/\b(?:them|xep|doi|chuyen|rut ngan)\b/.test(value)) return { tool: 'schedule', day, topic: value.includes('tuan') ? 'week' : 'day' };
+  if (/\b(?:hop|meeting|gap khach|hen khach)\b/.test(value) && !/\b(?:phu hop|ket hop)\b/.test(value) && !move) {
+    const movement = value.match(/\b(?:chi con|chi co|con)\s+(\d{1,2})\s*phut\s*(?:de\s+)?(?:van dong|tap|di bo)\b/);
     const meetingTime = movement ? requestedTiming(value.replace(movement[0], '')) : timing;
     const duration = fromTo && meetingTime.start !== undefined && meetingTime.end !== undefined
       ? meetingTime.end - meetingTime.start : meetingTime.duration;
-    return { tool: 'meeting', day, start: meetingTime.start, duration, title: name, movementMinutes: movement ? Number(movement[1]) : undefined };
+    const title = name ?? (/\b(?:gap khach|hen khach)\b/.test(value) ? 'Gặp khách' : undefined);
+    return { tool: 'meeting', day, start: meetingTime.start, duration, title, movementMinutes: movement ? Number(movement[1]) : undefined };
   }
-  if (!move && /\b(?:lam them|tang ca|lam viec|hoc tu|hoc luc)\b/.test(value) && (timing.start !== undefined || timing.duration !== undefined)) {
+  if (!move && /\b(?:lam them|tang ca|lam viec|hoc)\b/.test(value) && (timing.start !== undefined || timing.duration !== undefined)) {
     const study = /\bhoc\b/.test(value);
     return { tool: 'work', day, title: name ?? (study ? 'Lịch học' : /\b(?:lam them|tang ca)\b/.test(value) ? 'Làm thêm' : 'Làm việc'),
       kind: study ? 'focus' : 'work', start: timing.start,
       duration: fromTo && timing.start !== undefined ? timing.end! - timing.start : timing.duration };
   }
-  if (shortening && (category || name)) return { tool: 'shorten', day, title: name, category, duration: timing.duration };
+  if (shortening && (category || name)) return { tool: 'shorten', day, title: name, category, duration: timing.duration, from: timing.start };
   if (shortening && /\b(?:chi con|chi co)\b/.test(value) && timing.duration! <= 15) {
     const sessions = planFor(context.member, day, context.today).activities.filter(item => item.category === 'movement' && isPending(item) &&
       (day > context.today || item.start >= context.minute));
@@ -71,7 +79,7 @@ export function localIntent(context: ProgramContext): ProgramIntent {
   }
   if (move) {
     const meal = value.includes('bua trua') ? 'Bữa trưa' : value.includes('bua toi') ? 'Bữa tối' : value.includes('bua sang') ? 'Bữa sáng' : undefined;
-    const work = value.match(/\b(?:doi|chuyen|lui|rui)\s+(?:lich\s+)?(cuoc hop|lam them|lich hoc|lam viec)\b/)?.[1];
+    const work = /\bhop\b/.test(value) ? 'Cuộc họp' : value.match(/\b(?:doi|chuyen|lui|rui)\s+(?:lich\s+)?(lam them|lich hoc|lam viec)\b/)?.[1];
     return { tool: 'move', day, title: name ?? meal ?? work, category, start: fromTo ? timing.end : timing.start, from: fromTo ? timing.start : undefined };
   }
   if (/\b(?:gio trong|khoang trong|thoi gian ranh|ranh luc nao)\b/.test(value)) return { tool: 'read', day, topic: 'free' };
@@ -86,13 +94,25 @@ export function localIntent(context: ProgramContext): ProgramIntent {
   return { tool: 'clarify', day };
 }
 
-function findTarget(activities: Activity[], intent: Target) {
-  if (!intent.activityId && !intent.title && !intent.category && intent.from === undefined) return undefined;
+export function isNegativeRequest(value: string) {
+  return /\b(?:dung|khoan|khong|ko|k|chua|khoi|dung co)\s+(?:(?:con|muon|can|phai|duoc|nen|tu dong|tu|giup minh) ){0,2}(?:doi|chuyen|lui|sua|thay doi|xep|sap xep|rut ngan|them|hop|lam them|tap|ghi nho|luu)\b/.test(value) ||
+    /\b(?:giu nguyen|huy|thoi khoi|khong thay doi)\b/.test(value);
+}
+
+function durationLimit(value: string) {
+  return /\b(?:tap|di bo|van dong) (?:chi )?co \d{1,2}\s*(?:phut|p|ph|min) (?:thoi|duoc khong)\b/.test(value);
+}
+
+export function asksToShorten(value: string) {
+  return durationLimit(value) || /\b(?:rut ngan|rut gon|tap (?:gon|nhanh|ngan)|chi co|chi con|con \d+ phut|gioi han)\b/.test(value);
+}
+
+export function matchingTargets(activities: Activity[], intent: Target) {
+  if (!intent.activityId && !intent.title && !intent.category && intent.from === undefined) return [];
   const title = intent.title && plain(intent.title).trim();
-  const matches = activities.filter(item => (!intent.activityId || item.id === intent.activityId) &&
+  return activities.filter(item => (!intent.activityId || item.id === intent.activityId) &&
     (!title || plain(item.title) === title || plain(item.title).startsWith(`${title} `)) &&
     (!intent.category || item.category === intent.category) && (intent.from === undefined || item.start === intent.from));
-  return matches.length === 1 ? matches[0] : undefined;
 }
 
 function shortMovement(activity: Activity, duration: number | undefined, tired: boolean) {
@@ -167,7 +187,7 @@ export function executeProgramIntent(context: ProgramContext, intent: ProgramInt
     if (day === today && intent.start < minute) return { text: 'Hãy chọn một giờ bắt đầu trong phần còn lại của ngày.' };
     const result = saveWorkBlock(member, day, today, minute, {
       title: intent.title ?? 'Công việc', start: intent.start, end: intent.start + intent.duration, kind: intent.kind,
-    }, 0);
+    }, context.at ?? Date.now());
     if ('error' in result) return { text: result.error };
     return { text: `Mình đã tìm cách xếp “${intent.title ?? 'Công việc'}” vào ${clock(intent.start)} – ${clock(intent.start + intent.duration)}. Bạn có thể xem và duyệt bên dưới.`,
       proposal: result.draft };
@@ -176,7 +196,9 @@ export function executeProgramIntent(context: ProgramContext, intent: ProgramInt
   const busy = unavailableSlots(member, day, today);
   const tired = recoveryStatus(member, day) === 'rest';
   const needsReview = tired || Boolean(member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim());
-  const before = intent.tool === 'meeting' ? undefined : findTarget(plan.activities, intent);
+  const matches = intent.tool === 'meeting' ? [] : matchingTargets(plan.activities, intent);
+  const before = matches.length === 1 ? matches[0] : undefined;
+  if (before && day === today && before.start < minute) return { text: 'Mục này đã bắt đầu. Mình giữ nguyên và chỉ điều chỉnh các việc sắp tới.' };
   if (intent.tool !== 'meeting' && !before) return { text: 'Bạn muốn đổi mục nào? Cho mình tên hoạt động hoặc giờ bắt đầu hiện tại.' };
   if ((intent.tool === 'move' || intent.tool === 'shorten') && before && usesWorkBlock(before)) {
     const start = intent.tool === 'move' ? intent.start : before.start;
@@ -185,7 +207,7 @@ export function executeProgramIntent(context: ProgramContext, intent: ProgramInt
     if (!duration || intent.tool === 'shorten' && duration >= before.duration) return { text: 'Bạn muốn rút công việc còn bao nhiêu phút?' };
     const result = saveWorkBlock(member, day, today, minute, {
       title: before.title, start, end: start + duration, edit: before,
-    }, 0);
+    }, context.at ?? Date.now());
     if ('error' in result) return { text: result.error };
     if (!result.draft) return { text: 'Công việc đã ở đúng khung giờ bạn chọn.' };
     return { text: `“${before.title}” · ${clock(start)}–${clock(start + duration)}. Bạn xem thay đổi bên dưới trước khi áp dụng.`, proposal: result.draft };
@@ -196,7 +218,7 @@ export function executeProgramIntent(context: ProgramContext, intent: ProgramInt
   let after: Activity;
   if (intent.tool === 'meeting') {
     if (intent.start === undefined) return { text: 'Cuộc họp bắt đầu lúc mấy giờ?' };
-    if (intent.duration === undefined) return { text: 'Cuộc họp kéo dài bao lâu?' };
+    if (intent.duration === undefined) return { text: 'Cuộc họp kết thúc lúc mấy giờ?' };
     after = { id: crypto.randomUUID(), title: intent.title?.trim().slice(0, 80) || 'Cuộc họp', kind: 'meeting', icon: 'meeting',
       start: intent.start, duration: intent.duration, completed: false, origin: 'member' };
   } else if (intent.tool === 'shorten') {
@@ -216,7 +238,19 @@ export function executeProgramIntent(context: ProgramContext, intent: ProgramInt
   if (busy.some(slot => overlaps(after, slot) || before && overlaps(before, slot))) return { text: 'Giờ mới trùng với thời gian nghỉ hoặc khung bạn đã bảo vệ. Bạn chọn mốc khác nhé.' };
   const others = plan.activities.filter(item => item.id !== after.id && !item.skipped);
   const conflicts = others.filter(item => overlaps(item, after));
-  const fixed = conflicts.find(item => item.locked || isProtected(item) || !item.window || !isPending(item) || item.category === 'recovery');
+  // The work planner can trim a flexible work frame. Fixed commitments
+  // and locked frames remain unavailable to a meeting request.
+  const frames = intent.tool === 'meeting' ? workFrames(member, day, conflicts) : [];
+  if (frames.length && frames.every(frame => !frame.locked && !isProtected(frame))) {
+    const result = saveWorkBlock(member, day, today, minute, {
+      title: after.title, start: after.start, end, kind: 'meeting',
+    }, context.at ?? Date.now());
+    if ('error' in result) return { text: result.error };
+    return { text: [formatDay(day), clock(after.start) + '–' + clock(end), after.title].join(' · ') +
+      '. Mình sẽ điều chỉnh khung làm việc cho phần giờ trùng. Bạn muốn áp dụng không?', proposal: result.draft };
+  }
+  const fixed = conflicts.find(item => item.locked || isProtected(item) || !item.window || !isPending(item) || item.category === 'recovery' ||
+    day === today && item.start < minute);
   if (fixed) return { text: `Giờ này trùng với “${fixed.title}” lúc ${clock(fixed.start)}. Mục đó được giữ nguyên. Bạn chọn mốc khác nhé.` };
   const occupied = [...others.filter(item => !conflicts.includes(item)), ...busy, after];
   const movable = conflicts.map(item => {
@@ -245,9 +279,10 @@ export function executeProgramIntent(context: ProgramContext, intent: ProgramInt
   if (before && before.start === after.start && before.duration === after.duration) return { text: 'Hoạt động đã ở đúng khung giờ bạn chọn.' };
   const changedContent = after.content === 'movement-short' || moves.some(change => change.after.content === 'movement-short');
   const label = formatDay(day);
-  const note = changedContent ? ' Nội dung vận động được thay bằng phương án ngắn, nhịp nhẹ.' : moves.length ? ' Các mục linh hoạt bị trùng đã có khung thay thế.' : '';
+  const note = changedContent ? ' Phương án ngắn giữ nhịp nhẹ, bạn có thể tập tại nhà.' : '';
+  const shifted = moves.map(({ after }) => 'Dời “' + after.title + '” sang ' + clock(after.start) + '–' + clock(after.start + after.duration) + '.');
   return {
-    text: `${label} · ${clock(after.start)}–${clock(end)} · ${after.title} (${formatDuration(after.duration)}).${note} Bạn xem thay đổi bên dưới trước khi áp dụng.`,
+    text: [`${label} · ${clock(after.start)}–${clock(end)} · ${after.title} (${formatDuration(after.duration)}).${note}`, ...shifted, 'Bạn xem thay đổi bên dưới trước khi áp dụng.'].join(' '),
     proposal: proposal(day, plan, [{ before, after }, ...moves]),
   };
 }
