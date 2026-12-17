@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { GlassButton } from '../glass';
+import { Button } from '../ui';
 import { adminCall, formatTime } from './admin-client';
 import styles from './admin.module.css';
 
@@ -47,15 +47,15 @@ export function AdminSettings({ role, admins: initial }: { role: 'owner' | 'coac
   }
 
   return <div className={styles.grid2}>
-    <form className={`glass-surface ${styles.panel} ${styles.form}`} onSubmit={changePassword}>
+    <form className={`card ${styles.panel} ${styles.form}`} onSubmit={changePassword}>
       <h2>Đổi mật khẩu quản trị</h2>
       <label>Mật khẩu hiện tại<input name="current" type="password" required autoComplete="current-password" maxLength={128} /></label>
       <label>Mật khẩu mới (tối thiểu 12 ký tự)<input name="next" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
       <label>Nhập lại mật khẩu mới<input name="confirm" type="password" required minLength={12} maxLength={128} autoComplete="new-password" /></label>
       <p className={styles.muted}>Sau khi đổi, mọi phiên quản trị của bạn kết thúc. Xác thực hai bước (TOTP) luôn bắt buộc.</p>
-      <div className={styles.actions}><GlassButton type="submit" className="button-bright" disabled={busy}>Đổi mật khẩu</GlassButton></div>
+      <div className={styles.actions}><Button type="submit" className="btn-primary" disabled={busy}>Đổi mật khẩu</Button></div>
     </form>
-    <section className={`glass-surface ${styles.panel}`}>
+    <section className={`card ${styles.panel}`}>
       <h2>Bảo mật và dữ liệu</h2>
       <ul className={styles.list}>
         <li>Phiên quản trị hết hạn sau 12 giờ, cookie riêng chỉ dùng cho /admin.</li>
@@ -66,26 +66,26 @@ export function AdminSettings({ role, admins: initial }: { role: 'owner' | 'coac
       </ul>
     </section>
     {role === 'owner' && <>
-      <form className={`glass-surface ${styles.panel} ${styles.form}`} onSubmit={createCoach}>
+      <form className={`card ${styles.panel} ${styles.form}`} onSubmit={createCoach}>
         <h2>Thêm người phụ trách</h2>
         <label>Email<input name="email" type="email" required maxLength={254} /></label>
         <p className={styles.muted}>Mật khẩu tạm và khóa xác thực hai bước chỉ hiển thị một lần. Giao riêng cho người phụ trách; họ đổi mật khẩu sau lần đăng nhập đầu.</p>
-        <div className={styles.actions}><GlassButton type="submit" className="button-bright" disabled={busy}>Tạo tài khoản</GlassButton></div>
+        <div className={styles.actions}><Button type="submit" className="btn-primary" disabled={busy}>Tạo tài khoản</Button></div>
         {secret && <div className={styles.secret} role="status">
           <strong>{secret.email}</strong>
           <span>Mật khẩu tạm: <code>{secret.password}</code></span>
           <span>Khóa TOTP: <code>{secret.secret}</code></span>
           <span>URI cho ứng dụng xác thực: <code>{secret.uri}</code></span>
-          <GlassButton onClick={() => setSecret(undefined)}>Tôi đã lưu, ẩn thông tin</GlassButton>
+          <Button onClick={() => setSecret(undefined)}>Tôi đã lưu, ẩn thông tin</Button>
         </div>}
       </form>
-      <section className={`glass-surface ${styles.panel}`}>
+      <section className={`card ${styles.panel}`}>
         <h2>Tài khoản quản trị</h2>
         <div className={styles.scroll}><table className={styles.table}>
           <thead><tr><th>Email</th><th>Vai trò</th><th>Thành viên phụ trách</th><th>Tạo lúc</th><th /></tr></thead>
           <tbody>{admins.map(row => <tr key={row.id}><td>{row.email}</td><td>{row.role === 'owner' ? 'Super admin' : 'Người phụ trách'}</td>
             <td>{row.role === 'owner' ? 'Tất cả' : row.members}</td><td>{formatTime(row.created_at)}</td>
-            <td>{row.role === 'coach' && <GlassButton onClick={() => toggle(row)}>{row.status === 'active' ? 'Tắt' : 'Bật lại'}</GlassButton>}</td></tr>)}</tbody>
+            <td>{row.role === 'coach' && <Button onClick={() => toggle(row)}>{row.status === 'active' ? 'Tắt' : 'Bật lại'}</Button>}</td></tr>)}</tbody>
         </table></div>
         <p className={styles.muted}>Phân công thành viên cho người phụ trách trong tab Tổng quan của từng hồ sơ.</p>
       </section>

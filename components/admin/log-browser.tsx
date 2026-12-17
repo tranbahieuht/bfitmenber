@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useRef, useState } from 'react';
-import { GlassButton } from '../glass';
+import { Button } from '../ui';
 import { adminCall, formatTime } from './admin-client';
 import type { LogRow } from './admin-types';
 import styles from './admin.module.css';
@@ -36,7 +36,7 @@ export function LogBrowser({ initial, names, source: fixedSource, outcome: initi
     setMore(result.data.logs.length >= 100);
   }
 
-  return <section className={`glass-surface ${styles.panel}`}>
+  return <section className={`card ${styles.panel}`}>
     <div className={styles.toolbar}>
       {!fixedSource && <select value={source} aria-label="Nguồn" onChange={event => { setSource(event.target.value); void load({ source: event.target.value }); }}>
         <option value="">Mọi nguồn</option><option value="MEMBER">MEMBER</option><option value="BANA">BANA</option><option value="ADMIN">ADMIN</option>
@@ -44,7 +44,7 @@ export function LogBrowser({ initial, names, source: fixedSource, outcome: initi
       <select value={outcome} aria-label="Kết quả" onChange={event => { setOutcome(event.target.value); void load({ outcome: event.target.value }); }}>
         <option value="">Mọi kết quả</option>{Object.entries(outcomeLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
-      <GlassButton disabled={busy} onClick={() => load({})}>Làm mới</GlassButton>
+      <Button disabled={busy} onClick={() => load({})}>Làm mới</Button>
     </div>
     {error && <p className={styles.error} role="alert">{error}</p>}
     {rows.length ? <div className={styles.scroll}><table className={styles.table}>
@@ -54,6 +54,6 @@ export function LogBrowser({ initial, names, source: fixedSource, outcome: initi
         <td><code>{row.event}</code></td><td><span className={styles.badge} data-tone={outcomeTone[row.outcome]}>{outcomeLabels[row.outcome]}</span></td>
         <td>{row.summary}</td></tr>)}</tbody>
     </table></div> : <p className={styles.empty}>{busy ? 'Đang tải…' : 'Không có mục nào khớp bộ lọc.'}</p>}
-    {more && <div className={styles.actions}><GlassButton disabled={busy} onClick={() => load({}, rows.at(-1))}>Tải thêm</GlassButton></div>}
+    {more && <div className={styles.actions}><Button disabled={busy} onClick={() => load({}, rows.at(-1))}>Tải thêm</Button></div>}
   </section>;
 }

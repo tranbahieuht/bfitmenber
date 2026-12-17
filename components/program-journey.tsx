@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import type { MemberState } from '../lib/member-data';
 import { buildProgram, nextProgramStart, previousWeekSummary, type WeeklyReview } from '../lib/onboarding';
 import { formatDay, shiftDay } from '../lib/plan';
-import { GlassButton, GlassSurface } from './glass';
+import { Button, Card } from './ui';
 import { WeekPreview } from './member-onboarding';
 
 export function ProgramReview({ member, today, revision, onConfirm }: {
@@ -34,7 +34,7 @@ export function ProgramReview({ member, today, revision, onConfirm }: {
     } finally { setSaving(false); }
   }
 
-  return <GlassSurface className="detail-card" aria-labelledby="week-review-title">
+  return <Card className="detail-card" aria-labelledby="week-review-title">
     <h2 id="week-review-title">Chuẩn bị tuần mới</h2>
     {summary.total > 0 && <p>Gần đây bạn đã hoàn thành {summary.completed}/{summary.total} hoạt động có ghi nhận.</p>}
     {tired > 0 && <p>{tired} lần bạn ghi nhận cần nghỉ.</p>}
@@ -51,23 +51,23 @@ export function ProgramReview({ member, today, revision, onConfirm }: {
         <option value="rest">Ưu tiên nghỉ và phục hồi</option>
       </select></label>
       <p><a href="#bat-dau">Cập nhật khung làm việc, giờ ăn và giờ ngủ trong hồ sơ</a></p>
-      <GlassButton type="submit">Xem đề xuất từ {formatDay(start)}</GlassButton>
+      <Button type="submit">Xem đề xuất từ {formatDay(start)}</Button>
     </form> : <>
       <p>{preview.plan.overview.focus}</p>
       <p>{preview.plan.overview.insight}</p>
       <WeekPreview candidate={preview.plan} />
       {preview.revision !== revision && <p role="status">Lịch đã thay đổi. Hãy tạo lại đề xuất để kiểm tra.</p>}
       <div className="entry-actions">
-        <GlassButton disabled={saving} onClick={() => setPreview(undefined)}>Sửa phản hồi</GlassButton>
-        <GlassButton className="button-bright" disabled={saving || preview.revision !== revision} onClick={() => void confirm()}>{saving ? 'Đang lưu…' : 'Xác nhận tuần'}</GlassButton>
+        <Button disabled={saving} onClick={() => setPreview(undefined)}>Sửa phản hồi</Button>
+        <Button className="btn-primary" disabled={saving || preview.revision !== revision} onClick={() => void confirm()}>{saving ? 'Đang lưu…' : 'Xác nhận tuần'}</Button>
       </div>
     </>}
-  </GlassSurface>;
+  </Card>;
 }
 
 export function CoachPreparation({ draft, onSave }: { draft?: string; onSave: (note: string) => Promise<boolean> }) {
   const [coachStatus, setCoachStatus] = useState('');
-  return <GlassSurface className="detail-card" aria-labelledby="coach-preparation-title">
+  return <Card className="detail-card" aria-labelledby="coach-preparation-title">
     <h2 id="coach-preparation-title">Đồng hành</h2>
     <form className="settings-form onboarding-form" onSubmit={async event => {
       event.preventDefault();
@@ -76,8 +76,8 @@ export function CoachPreparation({ draft, onSave }: { draft?: string; onSave: (n
       if (await onSave(note)) setCoachStatus('Đã lưu bản chuẩn bị riêng.');
     }}>
       <label>Ghi chú riêng để chuẩn bị buổi gặp<textarea name="coachDraft" rows={3} maxLength={220} defaultValue={draft} /></label>
-      <GlassButton type="submit">Lưu ghi chú</GlassButton>
+      <Button type="submit">Lưu ghi chú</Button>
       {coachStatus && <p role="status">{coachStatus}</p>}
     </form>
-  </GlassSurface>;
+  </Card>;
 }

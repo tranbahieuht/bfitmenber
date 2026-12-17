@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { GlassButton } from '../glass';
+import { Button } from '../ui';
 import { adminCall } from './admin-client';
 import styles from './admin.module.css';
 
@@ -25,14 +25,13 @@ export function AdminLogin() {
     else window.location.assign(new URL('/admin', window.location.origin));
   }
   return <main className={styles.login}>
-    <div className="site-backdrop" aria-hidden="true" />
-    <form className={`glass-surface ${styles.loginCard} ${styles.form}`} onSubmit={submit}>
+    <form className={`card ${styles.loginCard} ${styles.form}`} onSubmit={submit}>
       <div><p className={styles.muted}>BFit Admin</p><h1>Đăng nhập quản trị</h1></div>
       <label>Tên đăng nhập hoặc email<input name="email" required autoComplete="username" autoCapitalize="none" spellCheck={false} maxLength={254} onChange={() => setNeedsCode(false)} /></label>
       <label>Mật khẩu<input name="password" type="password" required autoComplete="current-password" maxLength={128} onChange={() => setNeedsCode(false)} /></label>
       {needsCode && <label>Mã xác thực 6 số<input ref={codeInput} name="code" inputMode="numeric" pattern="\d{6}" required autoComplete="one-time-code" maxLength={6} /></label>}
       {error && <p className={styles.error} role="alert">{error}</p>}
-      <GlassButton type="submit" className="button-bright" disabled={busy}>{busy ? 'Đang xác minh…' : 'Đăng nhập'}</GlassButton>
+      <Button type="submit" className="btn-primary" disabled={busy}>{busy ? 'Đang xác minh…' : 'Đăng nhập'}</Button>
       <p className={styles.muted}>Khu vực dành cho đội ngũ BFit. Mọi truy cập đều được ghi nhật ký.</p>
     </form>
   </main>;

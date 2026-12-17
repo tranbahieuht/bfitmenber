@@ -29,7 +29,7 @@ export default async function BanaMonitoring({ searchParams }: { searchParams: P
     <Title title="BANA Monitoring" detail="Theo dõi các lần BANA xử lý lịch, đề xuất thay đổi hoặc giữ lại lịch cũ." />
     <div className={styles.tiles}>
       {[['Lượt chạy (7 ngày)', recent.length], ['Thành công', count('ok')], ['Chờ duyệt', count('pending')], ['Bị từ chối vì khóa/an toàn', count('rejected')], ['Lỗi', count('error')]]
-        .map(([label, value]) => <div key={label} className={`glass-surface ${styles.tile}`}><span>{label}</span><strong>{value}</strong></div>)}
+        .map(([label, value]) => <div key={label} className={`card ${styles.tile}`}><span>{label}</span><strong>{value}</strong></div>)}
     </div>
     <Panel title={`Chương trình cần xem xét (${data.review.length})`}>
       {data.review.length ? <ul className={styles.list}>{data.review.map(row => <li key={row.id}>

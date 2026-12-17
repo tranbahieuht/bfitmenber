@@ -1,8 +1,7 @@
-import Image from 'next/image';
 import { useState, type FormEvent } from 'react';
 import type { MemberAccount } from '../lib/member-data';
 import { logoutMember, navigateMember, refreshAccount } from '../lib/member-store';
-import { GlassButton, GlassSurface } from './glass';
+import { BrandMark, Button, Card } from './ui';
 
 export function MemberEntry({ account, resetToken }: { account: MemberAccount | null | undefined; resetToken?: string }) {
   const [register, setRegister] = useState(false);
@@ -60,22 +59,22 @@ export function MemberEntry({ account, resetToken }: { account: MemberAccount | 
 
   return (
     <div className="entry-center">
-      <GlassSurface className="detail-card entry-card" aria-labelledby="entry-title">
-        <Image className="brand-mark entry-logo" src="/bfit-brand.svg" width={66} height={51} alt="BFit Member" unoptimized />
+      <Card className="detail-card entry-card" aria-labelledby="entry-title">
+        <BrandMark className="entry-logo" label="BFit Member" />
         <h1 id="entry-title">{resetting ? 'Đặt lại mật khẩu' : forgot ? 'Quên mật khẩu' : account ? 'Tài khoản thành viên' : register ? 'Tạo tài khoản' : 'Đăng nhập'}</h1>
         {resetting ? <>
           <form className="settings-form entry-form" onSubmit={submit}>
             <label>Mật khẩu mới<input name="password" type="password" autoComplete="new-password" minLength={12} maxLength={128} required /></label>
             <label>Nhập lại mật khẩu mới<input name="confirm" type="password" autoComplete="new-password" minLength={12} maxLength={128} required /></label>
-            <GlassButton className="button-bright" type="submit" disabled={busy}>{busy ? 'Đang lưu…' : 'Đổi mật khẩu'}</GlassButton>
+            <Button className="btn-primary" type="submit" disabled={busy}>{busy ? 'Đang lưu…' : 'Đổi mật khẩu'}</Button>
           </form>
           <a href="#tai-khoan">Về đăng nhập</a>
         </> : account === undefined ? <p role="status">Đang kiểm tra phiên của bạn…</p> : account ? (
           <>
             <p>{account.email}</p>
             <div className="entry-actions">
-              <a className="glass-button" href={Object.keys(account.state.weeks ?? {}).length ? '#hom-nay' : '#bat-dau'}>Tiếp tục</a>
-              <GlassButton onClick={() => void submit()} disabled={busy}>{busy ? 'Đang đăng xuất…' : 'Đăng xuất'}</GlassButton>
+              <a className="btn" href={Object.keys(account.state.weeks ?? {}).length ? '#hom-nay' : '#bat-dau'}>Tiếp tục</a>
+              <Button onClick={() => void submit()} disabled={busy}>{busy ? 'Đang đăng xuất…' : 'Đăng xuất'}</Button>
             </div>
           </>
         ) : (
@@ -88,17 +87,17 @@ export function MemberEntry({ account, resetToken }: { account: MemberAccount | 
               {!forgot && <label>Mật khẩu<input name="password" type="password" autoComplete={register ? 'new-password' : 'current-password'} minLength={register ? 12 : 1} maxLength={128} required />
                 {register && <small>Ít nhất 12 ký tự.</small>}
               </label>}
-              <GlassButton className="button-bright" type="submit" disabled={busy}>{busy ? 'Đang xử lý…' : forgot ? 'Gửi liên kết đặt lại' : register ? 'Tạo tài khoản' : 'Đăng nhập'}</GlassButton>
+              <Button className="btn-primary" type="submit" disabled={busy}>{busy ? 'Đang xử lý…' : forgot ? 'Gửi liên kết đặt lại' : register ? 'Tạo tài khoản' : 'Đăng nhập'}</Button>
             </form>
             <div className="entry-actions">
-              <GlassButton disabled={busy} onClick={() => { setRegister(!register && !forgot); setForgot(false); setError(''); setNotice(''); }}>{forgot ? 'Về đăng nhập' : register ? 'Đã có tài khoản' : 'Tạo tài khoản mới'}</GlassButton>
+              <Button disabled={busy} onClick={() => { setRegister(!register && !forgot); setForgot(false); setError(''); setNotice(''); }}>{forgot ? 'Về đăng nhập' : register ? 'Đã có tài khoản' : 'Tạo tài khoản mới'}</Button>
               {!forgot && !register && <button className="entry-text-action" type="button" disabled={busy} onClick={() => { setForgot(true); setError(''); setNotice(''); }}>Quên mật khẩu?</button>}
             </div>
           </>
         )}
         {error && <p className="form-error" role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
-      </GlassSurface>
+      </Card>
     </div>
   );
 }

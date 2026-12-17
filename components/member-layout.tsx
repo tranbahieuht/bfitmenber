@@ -1,9 +1,8 @@
 'use client';
 
-import { Bell, X } from 'lucide-react';
+import { Bell, Flame, X } from 'lucide-react';
 import { LayoutGroup, MotionConfig } from 'motion/react';
 import dynamic from 'next/dynamic';
-import Image from 'next/image';
 import { flushSync } from 'react-dom';
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ChatEntry, ScheduleProposal } from '../lib/bana';
@@ -22,13 +21,12 @@ import {
 } from '../lib/plan';
 import { BanaChat } from './bana-chat';
 import type { OrbPhase } from './bana-orb';
-import { GlassButton } from './glass';
-import { AccountMenu, GlassSidebar, navigation } from './glass-sidebar';
-import { useGlassPointer } from './member-motion';
+import { BrandMark, Button } from './ui';
+import { AccountMenu, MemberNav, navigation } from './member-nav';
 import { NextActivity } from './next-activity';
 import { PlanProgress } from './plan-progress';
 
-const loading = () => <div className="loading-panel glass-surface" role="status">
+const loading = () => <div className="loading-panel card" role="status">
   <span className="sr-only">Đang tải nội dung</span><i /><i /><i />
 </div>;
 const MemberCalendar = dynamic(() => import('./member-calendar').then(module => module.MemberCalendar), { loading });
@@ -79,6 +77,19 @@ const emptyChat: ChatEntry[] = [];
 const emptyChanges: string[] = [];
 type ChatRequest = { day: string; thread: string; owner?: string; thinking: boolean; stage?: BanaStage };
 const waitingReview = 'Chờ người phụ trách duyệt. Lịch chưa thay đổi.';
+
+function greeting(minute: number) {
+  return minute < 660 ? 'Chào buổi sáng' : minute < 1080 ? 'Chào buổi chiều' : 'Chào buổi tối';
+}
+
+// Days in a row, ending today or yesterday, on which at least one planned item was marked done.
+function streakOf(days: Record<string, { activities: { completed: boolean }[]; habits: { completed: boolean }[] }>, today: string) {
+  const done = (day: string) => Boolean(days[day]?.activities.some(item => item.completed) || days[day]?.habits.some(item => item.completed));
+  let day = done(today) ? today : shiftDay(today, -1);
+  let count = 0;
+  while (count < 365 && done(day)) { count++; day = shiftDay(day, -1); }
+  return count;
+}
 
 export function MemberLayout() {
   const account = useAccount();
@@ -137,7 +148,6 @@ function MemberWorkspace() {
   const shell = useRef<HTMLDivElement>(null);
   const resetPage = slug === 'dat-lai-mat-khau';
   const page = !account || slug === 'tai-khoan' || resetPage ? 'tai-khoan' : slug === 'bat-dau' ? slug : view;
-  useGlassPointer(shell);
 
   useEffect(() => () => {
     request.current?.abort();
@@ -401,6 +411,11 @@ function MemberWorkspace() {
   }
 
   const yesterday = shiftDay(today, -1);
+  const todayPlan = planFor(member, today);
+  const countable = [...todayPlan.activities.filter(item => !item.skipped), ...todayPlan.habits];
+  const dayTotal = countable.length;
+  const dayDone = countable.filter(item => item.completed).length;
+  const streak = today ? streakOf(member.days, today) : 0;
   const overnight = planFor(member, yesterday).activities.find(item =>
     !item.completed && !item.skipped && item.start + item.duration > 1440 + minute);
   const next = overnight ?? nextActivity(planFor(member, today).activities, today, today, minute);
@@ -450,26 +465,27 @@ function MemberWorkspace() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="site-backdrop" aria-hidden="true" />
       <a className="skip-link" href="#noi-dung" onClick={event => { event.preventDefault(); content.current?.focus(); }}>Đến nội dung</a>
       <LayoutGroup>
         <div className="member-shell" ref={shell}>
-          <GlassSidebar view={view} name={member.name} />
+          <MemberNav view={view} name={member.name} />
           <div className="member-main">
             <header className="top-bar">
               <div className="top-date">
-                <span className="mobile-brand"><Image src="/bfit-brand.svg" width={23} height={18} alt="" unoptimized /> BFit Member</span>
+                <a className="mobile-brand" href="#hom-nay" aria-label="BFit Member, Hôm nay"><BrandMark /></a>
+                {page === 'hom-nay' && account && <p className="top-greeting">{greeting(minute)}{member.name ? `, ${member.name}` : ''}</p>}
                 {page === 'hom-nay' && <h1>Hôm nay</h1>}
                 {page !== 'suc-khoe' && page !== 'lich-trinh' && <time dateTime={today || undefined}>{formatDay(today)}</time>}
               </div>
               <div className="top-actions" onKeyDown={event => { if (event.key === 'Escape') setNotification(false); }}>
-                <GlassButton className="notification-button" aria-label="Thông báo" aria-expanded={notification} onClick={() => setNotification(!notification)}>
+                {account && streak > 0 && <span className="streak-chip" title="Số ngày liên tiếp có ghi nhận"><Flame size={16} aria-hidden="true" />{streak}<span className="sr-only"> ngày liên tiếp</span></span>}
+                <Button className="notification-button" aria-label="Thông báo" aria-expanded={notification} onClick={() => setNotification(!notification)}>
                   <Bell size={20} strokeWidth={1.65} />{(next || notices.some(item => !item.seen)) && <i />}
-                </GlassButton>
+                </Button>
                 {account ? <AccountMenu name={member.name} compact onOpen={() => setNotification(false)} />
-                  : <a href="#tai-khoan" className="top-account glass-button" onClick={() => setNotification(false)}>Đăng nhập</a>}
+                  : <a href="#tai-khoan" className="top-account btn" onClick={() => setNotification(false)}>Đăng nhập</a>}
                 {notification && (
-                  <section className="glass-popover notification-popover" aria-labelledby="notification-title">
+                  <section className="popover notification-popover" aria-labelledby="notification-title">
                     <div><h2 id="notification-title">Thông báo</h2><button className="icon-plain" type="button" aria-label="Đóng thông báo" onClick={() => setNotification(false)}><X size={18} /></button></div>
                     <p>{overnight ? `${overnight.title} · đến ${clock(overnight.start + overnight.duration)} hôm nay` :
                       next ? `Hôm nay, ${clock(next.start)} · ${next.title}` : 'Hôm nay hiện không có hoạt động sắp tới.'}</p>
@@ -484,8 +500,8 @@ function MemberWorkspace() {
             <main ref={content} id="noi-dung" tabIndex={-1} className="page-content" data-page={page}>
               {!online && <p className="connection-banner" role="status">{account ? 'Bạn đang ngoại tuyến. Lịch đã tải vẫn xem được. Hãy kết nối lại trước khi lưu.' : 'Bạn đang ngoại tuyến. Hãy kết nối để đăng nhập.'}</p>}
               {syncError && <div className="connection-banner" role="alert"><span>{syncError}</span>
-                <GlassButton onClick={() => void refreshAccount()}>Tải lại dữ liệu</GlassButton>
-                <GlassButton onClick={() => reportMemberError('')}>Đóng</GlassButton></div>}
+                <Button onClick={() => void refreshAccount()}>Tải lại dữ liệu</Button>
+                <Button onClick={() => reportMemberError('')}>Đóng</Button></div>}
               {account === undefined ? loading() : slug === 'tai-khoan' || resetPage || !account ? <MemberEntry account={account} resetToken={resetPage ? routeParams.get('ma') ?? '' : undefined} /> : slug === 'bat-dau' ? (
                 account && <MemberOnboarding key={account.id} member={member} revision={account.revision} today={today} onConfirm={saveProfile} />
               ) : view === 'hom-nay' ? (
@@ -496,9 +512,21 @@ function MemberWorkspace() {
                       planned={Boolean(dailyProgramBaseline(member, day))} hasProgram={Boolean(Object.keys(member.weeks ?? {}).length)}
                       reviewPending={pendingReviews.some(review => review.days[day])} manualReview={manualReview}
                       onDay={selected => navigateMember(selected === tomorrow ? `hom-nay?ngay=${tomorrow}` : 'hom-nay')} onToggle={toggleTask} />
-                    {chat(false)}
+                    <div className="today-side">
+                      {!isTomorrow && <section className="card day-summary" aria-label="Tóm tắt hôm nay">
+                        <div className="day-summary-head">
+                          <strong>{dayDone}<span>/{dayTotal}</span></strong>
+                          <p>{dayTotal === 0 ? 'Chưa có việc nào trong ngày' : dayDone === dayTotal ? 'Xong hết rồi. Nghỉ ngơi thôi!' : dayDone === 0 ? 'việc hôm nay · bắt đầu từ việc đầu tiên' : `việc đã xong · còn ${dayTotal - dayDone} việc`}</p>
+                        </div>
+                        <div className="day-meter" role="progressbar" aria-label="Việc đã xong hôm nay" aria-valuemin={0} aria-valuemax={dayTotal || 1} aria-valuenow={dayDone}>
+                          <i style={{ width: `${dayTotal ? Math.round(dayDone / dayTotal * 100) : 0}%` }} />
+                        </div>
+                        {streak > 1 && <p className="day-streak"><Flame size={15} aria-hidden="true" />{streak} ngày liên tiếp có ghi nhận</p>}
+                      </section>}
+                      <PlanProgress plan={plan} baseline={dailyProgramBaseline(member, day)} isToday={!isTomorrow} />
+                      {chat(false)}
+                    </div>
                   </div>
-                  <PlanProgress plan={plan} baseline={dailyProgramBaseline(member, day)} isToday={!isTomorrow} />
                   {!isTomorrow && today && <LifeCheckIn key={account.id} member={member} today={today} />}
                 </>
               ) : view === 'bana' ? (
@@ -533,7 +561,7 @@ function MemberWorkspace() {
                         .map(section => <a key={section.id} href={`#cai-dat?muc=${section.id}`} aria-current={settingsSection === section.id ? 'page' : undefined}>{section.title}</a>)}
                     </nav>
                     {settingsSection === 'ho-tro' ? <section className="account-support" aria-label="Trợ giúp và hỗ trợ">
-                      <a className="glass-button" href="#bana">Hỏi BANA</a>
+                      <a className="btn" href="#bana">Hỏi BANA</a>
                       <CoachPreparation key={account.id} draft={member.coachDraft}
                         onSave={coachDraft => updateMember(previous => ({ ...previous, coachDraft }))} />
                     </section> : <>
@@ -561,10 +589,10 @@ function MemberWorkspace() {
       </LayoutGroup>
       <div className={`feedback-toast ${feedback ? 'toast-visible' : ''}`}>
         <output role="status">{feedback?.text}</output>
-        {feedback?.undo && <GlassButton onClick={() => {
+        {feedback?.undo && <Button onClick={() => {
           const item = feedback.undo;
           if (item) void toggleTaskOn(item.target, item.id, item.completed);
-        }}>Hoàn tác</GlassButton>}
+        }}>Hoàn tác</Button>}
       </div>
     </MotionConfig>
   );

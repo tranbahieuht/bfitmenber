@@ -1,9 +1,9 @@
-import { Check, Circle, Download, ShieldCheck } from 'lucide-react';
-import { useState } from 'react';
+import { Check, Circle, Download, Monitor, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 import type { Autonomy } from '../lib/member-data';
 import { clock, minutesOf } from '../lib/plan';
-import { GlassButton, GlassSurface } from './glass';
+import { Button, Card } from './ui';
 
 export function TaskList({ tasks, onToggle }: {
   tasks: { id: string; title: string; completed: boolean; skipped?: boolean; time?: string }[];
@@ -72,15 +72,15 @@ export function MemberSettings({ section, name, mode, manualReview, protectedTim
   }
   return (
     <div className="settings-grid">
-      {section === 'ho-so' && <GlassSurface className="detail-card" aria-labelledby="profile-settings">
+      {section === 'ho-so' && <Card className="detail-card" aria-labelledby="profile-settings">
         <h2 id="profile-settings">Hồ sơ</h2>
         <form className="settings-form" onSubmit={save} key={name}>
           <label htmlFor="member-name">Tên hiển thị</label>
           <input id="member-name" name="name" required maxLength={40} defaultValue={name} />
-          <GlassButton type="submit" className="button-bright" disabled={busy}>Lưu tên</GlassButton>
+          <Button type="submit" className="btn-primary" disabled={busy}>Lưu tên</Button>
         </form>
-      </GlassSurface>}
-      {section === 'bana' && <GlassSurface className="detail-card" aria-labelledby="bana-settings">
+      </Card>}
+      {section === 'bana' && <Card className="detail-card" aria-labelledby="bana-settings">
         <div className="detail-icon"><ShieldCheck size={22} /></div>
         <h2 id="bana-settings">Quyền điều chỉnh của BANA</h2>
         {manualReview && <p>Chương trình đang do người phụ trách quản lý. Mọi đề xuất điều chỉnh vẫn cần họ duyệt dù bạn chọn mức nào.</p>}
@@ -96,20 +96,59 @@ export function MemberSettings({ section, name, mode, manualReview, protectedTim
           <form className="settings-form protection-form" onSubmit={saveTime} key={protectedTime?.join('-') ?? 'none'}>
             <label>Từ<input name="start" type="time" defaultValue={protectedTime && clock(protectedTime[0])} /></label>
             <label>Đến<input name="end" type="time" defaultValue={protectedTime && clock(protectedTime[1])} /></label>
-            <GlassButton type="submit" disabled={busy}>Lưu khung giờ</GlassButton>
+            <Button type="submit" disabled={busy}>Lưu khung giờ</Button>
           </form>
           {issue && <p className="form-error" role="alert">{issue}</p>}
         </div>
-      </GlassSurface>}
-      {section === 'chung' && <GlassSurface className="detail-card" aria-labelledby="data-settings">
+      </Card>}
+      {section === 'chung' && <ThemeChoice />}
+      {section === 'chung' && <Card className="detail-card" aria-labelledby="data-settings">
         <h2 id="data-settings">Tài khoản và dữ liệu</h2>
         <p>Lịch và hội thoại được lưu trong tài khoản {accountEmail}.</p>
         <div className="entry-actions">
-          <a className="glass-button" href="#tai-khoan">{accountEmail ? 'Quản lý tài khoản' : 'Đăng nhập'}</a>
-          {accountEmail && <a className="glass-button" href="#bat-dau">Cập nhật ưu tiên</a>}
-          <GlassButton onClick={onExport}><Download size={15} aria-hidden="true" />Tải dữ liệu</GlassButton>
+          <a className="btn" href="#tai-khoan">{accountEmail ? 'Quản lý tài khoản' : 'Đăng nhập'}</a>
+          {accountEmail && <a className="btn" href="#bat-dau">Cập nhật ưu tiên</a>}
+          <Button onClick={onExport}><Download size={15} aria-hidden="true" />Tải dữ liệu</Button>
         </div>
-      </GlassSurface>}
+      </Card>}
     </div>
   );
+}
+
+type Theme = 'auto' | 'light' | 'dark';
+const themes: { id: Theme; label: string; icon: typeof Sun }[] = [
+  { id: 'auto', label: 'Theo thiết bị', icon: Monitor }, { id: 'light', label: 'Sáng', icon: Sun }, { id: 'dark', label: 'Tối', icon: Moon },
+];
+
+// The root layout applies the saved theme to <html data-theme> before paint, so
+// that attribute is the source of truth; the server always renders "auto".
+function currentTheme(): Theme {
+  const value = document.documentElement.dataset.theme;
+  return value === 'light' || value === 'dark' ? value : 'auto';
+}
+
+function watchTheme(onChange: () => void) {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  return () => observer.disconnect();
+}
+
+function applyTheme(value: Theme) {
+  try {
+    if (value === 'auto') localStorage.removeItem('bfit-theme'); else localStorage.setItem('bfit-theme', value);
+  } catch { /* Storage may be unavailable in private mode; the choice still applies to this visit. */ }
+  const root = document.documentElement;
+  if (value === 'auto') delete root.dataset.theme; else root.dataset.theme = value;
+}
+
+function ThemeChoice() {
+  const theme = useSyncExternalStore(watchTheme, currentTheme, () => 'auto' as Theme);
+  const choose = applyTheme;
+  return <Card className="detail-card" aria-labelledby="theme-settings">
+    <h2 id="theme-settings">Giao diện</h2>
+    <div className="segmented theme-choice" role="group" aria-label="Giao diện">
+      {themes.map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-pressed={theme === id} onClick={() => choose(id)}>
+        <Icon size={15} aria-hidden="true" />{label}</button>)}
+    </div>
+  </Card>;
 }

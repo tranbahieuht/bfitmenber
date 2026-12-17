@@ -1,5 +1,4 @@
-import { ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Circle, Sparkles, X } from 'lucide-react';
-import Image from 'next/image';
+import { ArrowRight, ArrowUpRight, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Circle, Lightbulb, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { CheckIn, MemberState } from '../lib/member-data';
 import type { WorkoutPreview } from '../lib/life-data';
@@ -7,7 +6,7 @@ import { lifeCommand } from '../lib/member-store';
 import { buildProgram, nextProgramStart, type WeeklyReview } from '../lib/onboarding';
 import { categories, clock, detailSummary, formatDay, isProtected, mondayOf, shiftDay } from '../lib/plan';
 import { periodProgress, programDay, programPeriods, programWeekday, shortProgramDate, type ProgramDay, type ProgramGroup } from '../lib/program';
-import { GlassButton, GlassSurface } from './glass';
+import { BanaMark, Button, Card } from './ui';
 import { categoryIcons } from './icons';
 import { ProgressRing } from './plan-progress';
 import { ProgramReview } from './program-journey';
@@ -37,20 +36,20 @@ function WorkoutMove({ day, group, revision }: { day: string; group: ProgramGrou
   return <div className={styles.instructions}>
     {moved ? <>
       <p>Đã dời sang {formatDay(moved.targetDay)} · {clock(moved.target.start)}</p>
-      <GlassButton disabled={busy} onClick={() => void action({ type: 'movement.undo', id: moved.id }, 'Đã hoàn tác chuyển ngày.')}>Hoàn tác chuyển ngày</GlassButton>
+      <Button disabled={busy} onClick={() => void action({ type: 'movement.undo', id: moved.id }, 'Đã hoàn tác chuyển ngày.')}>Hoàn tác chuyển ngày</Button>
     </> : eligible && <>
       {preview ? <>
         <p>{formatDay(preview.workout.targetDay)} · {clock(preview.workout.target.start)} – {clock(preview.workout.target.start + preview.workout.target.duration)}</p>
-        <GlassButton disabled={busy || preview.revision !== revision} onClick={async () => {
+        <Button disabled={busy || preview.revision !== revision} onClick={async () => {
           const result = await action({ type: 'movement.defer', day, id: eligible.id, expectedRevision: preview.revision,
             expectedPlan: preview.key }, 'Đã chuyển buổi tập.');
           if (result && !result.issue) setPreview(undefined);
-        }}>Xác nhận chuyển ngày</GlassButton>
+        }}>Xác nhận chuyển ngày</Button>
       </> : null}
-      {!preview || preview.revision !== revision ? <GlassButton disabled={busy} onClick={async () => {
+      {!preview || preview.revision !== revision ? <Button disabled={busy} onClick={async () => {
         const result = await action({ type: 'movement.preview', day, id: eligible.id });
         if (result?.workout && result.planKey) setPreview({ workout: result.workout, key: result.planKey, revision: result.account?.revision ?? revision });
-      }}>Tìm ngày tập khác trong tuần</GlassButton> : null}
+      }}>Tìm ngày tập khác trong tuần</Button> : null}
     </>}
     {status && <p role="status">{status}</p>}
   </div>;
@@ -83,12 +82,12 @@ function GroupPanel({ day, group, editable, revision, onClose, onToggle }: {
       <header className={styles.panelHeader}>
         <span className={styles.groupIcon}><Icon size={21} aria-hidden="true" /></span>
         <div><p>{programWeekday(day)} · {shortProgramDate(day)}</p><h2 id="program-panel-title">{group.name}</h2></div>
-        <GlassButton autoFocus aria-label="Đóng hướng dẫn" className={styles.iconButton} onClick={() => dialog.current?.close()}><X size={19} /></GlassButton>
+        <Button autoFocus aria-label="Đóng hướng dẫn" className={styles.iconButton} onClick={() => dialog.current?.close()}><X size={19} /></Button>
       </header>
       <section className={styles.instructions}>
         <div><h3>{group.title}</h3><p>{group.metric}</p></div>
         <ul>{group.steps.map(step => <li key={step}>{step}</li>)}</ul>
-        {group.alternative && <p className={styles.alternative}><Sparkles size={16} aria-hidden="true" /><span>{group.alternative}</span></p>}
+        {group.alternative && <p className={styles.alternative}><Lightbulb size={16} aria-hidden="true" /><span>{group.alternative}</span></p>}
       </section>
       {group.tasks.length > 0 && <section className={styles.record}>
         <h3>Hoạt động trong chương trình</h3>
@@ -111,7 +110,7 @@ function GroupPanel({ day, group, editable, revision, onClose, onToggle }: {
       </section>}
       {saveError && <p role="alert">Chưa lưu được ghi nhận. Hãy thử lại.</p>}
       {group.id === 'movement' && revision !== undefined && <WorkoutMove day={day} group={group} revision={revision} />}
-      {editable && <a className="glass-button" href={`#lich-trinh?ngay=${day}`} onClick={() => dialog.current?.close()}><CalendarDays size={16} aria-hidden="true" /> Xem lịch ngày <ArrowUpRight size={15} aria-hidden="true" /></a>}
+      {editable && <a className="btn" href={`#lich-trinh?ngay=${day}`} onClick={() => dialog.current?.close()}><CalendarDays size={16} aria-hidden="true" /> Xem lịch ngày <ArrowUpRight size={15} aria-hidden="true" /></a>}
     </div>
   </dialog>;
 }
@@ -124,7 +123,7 @@ function DaySchedule({ date, showCalendar, onOpen }: {
       <h2 id="program-day-title">Kế hoạch trong ngày<span className="sr-only"> · {programWeekday(date.day)}, {shortProgramDate(date.day)}</span></h2>
       {showCalendar && <a href={`#lich-trinh?ngay=${date.day}`} className={styles.textLink}>Mở lịch trình <ArrowUpRight size={15} aria-hidden="true" /></a>}
     </div>
-    {date.available ? <ul className={`glass-surface ${styles.dayGroups}`}>{date.groups.map(group => {
+    {date.available ? <ul className={`card ${styles.dayGroups}`}>{date.groups.map(group => {
       const Icon = categoryIcons[group.id];
       const complete = group.tasks.length > 0 && group.tasks.every(task => task.completed);
       const timed = group.tasks.flatMap(task => 'start' in task ? [task] : []);
@@ -143,7 +142,7 @@ function DaySchedule({ date, showCalendar, onOpen }: {
           </li>)}</ul> : <p>{group.title}</p>}
         </div>
       </li>;
-    })}</ul> : <p className={`glass-surface ${styles.noDay}`}>Ngày này chưa có kế hoạch.</p>}
+    })}</ul> : <p className={`card ${styles.noDay}`}>Ngày này chưa có kế hoạch.</p>}
   </section>;
 }
 
@@ -167,12 +166,12 @@ export function WeeklyProgram({ member, today, requestedDay, revision, onConfirm
 
   if (!active) return <div className={styles.program}>
     <header className={styles.titleRow}><h1>Chương trình cá nhân</h1></header>
-    <GlassSurface className={styles.empty}>
-      <span className={styles.insightOrb}><Image src="/bana-orb.webp" width={52} height={52} alt="" /></span>
+    <Card className={styles.empty}>
+      <BanaMark className={styles.insightOrb} />
       <h2>Tuần đầu tiên cùng BANA</h2>
       <p>Chọn mục tiêu và chia sẻ nhịp sinh hoạt để BANA lên chương trình tuần cho bạn.</p>
-      <a className="glass-button button-bright" href="#bat-dau">Thiết lập chương trình <ArrowRight size={16} aria-hidden="true" /></a>
-    </GlassSurface>
+      <a className="btn btn-primary" href="#bat-dau">Thiết lập chương trình <ArrowRight size={16} aria-hidden="true" /></a>
+    </Card>
   </div>;
 
   const end = shiftDay(active.start, 6);
@@ -215,14 +214,14 @@ export function WeeklyProgram({ member, today, requestedDay, revision, onConfirm
     <header className={styles.titleRow}>
       <h1>Chương trình cá nhân</h1>
     </header>
-    <GlassSurface className={styles.weekBar} aria-label="Chương trình tuần">
+    <Card className={styles.weekBar} aria-label="Chương trình tuần">
       <nav className={styles.weekNavigation} aria-label="Chọn tuần">
-        <GlassButton className={styles.iconButton} aria-label="Tuần trước" disabled={activeIndex === 0} onClick={() => selectWeek(activeIndex - 1)}><ChevronLeft size={19} aria-hidden="true" /></GlassButton>
+        <Button className={styles.iconButton} aria-label="Tuần trước" disabled={activeIndex === 0} onClick={() => selectWeek(activeIndex - 1)}><ChevronLeft size={19} aria-hidden="true" /></Button>
         <div className={styles.weekLabel} aria-live="polite">
           <strong>Tuần {weekNumber(active.number)}</strong>
           <span className={styles.dateRange}><time dateTime={active.start}>{shortProgramDate(active.start)}</time> – <time dateTime={end}>{shortProgramDate(end)}/{end.slice(0, 4)}</time></span>
         </div>
-        <GlassButton className={styles.iconButton} aria-label="Tuần tiếp theo" disabled={activeIndex === periods.length - 1} onClick={() => selectWeek(activeIndex + 1)}><ChevronRight size={19} aria-hidden="true" /></GlassButton>
+        <Button className={styles.iconButton} aria-label="Tuần tiếp theo" disabled={activeIndex === periods.length - 1} onClick={() => selectWeek(activeIndex + 1)}><ChevronRight size={19} aria-hidden="true" /></Button>
       </nav>
       <div className={styles.focus} aria-live="polite">
         <span>Mục tiêu tuần</span>
@@ -233,7 +232,7 @@ export function WeeklyProgram({ member, today, requestedDay, revision, onConfirm
         <span>{completion.percent === null ? active.kind === 'draft' ? 'Chờ xác nhận' : 'Chưa có hoạt động' : 'Hoàn thành'}
           {completion.percent !== null && <span className="sr-only"> {completion.percent}%</span>}</span>
       </div>
-    </GlassSurface>
+    </Card>
 
     <div className={styles.dayPicker} role="group" aria-label="Chọn ngày trong tuần">
       {days.map((dayOption, index) => <button type="button" key={index} aria-controls="program-day-schedule"
@@ -248,8 +247,8 @@ export function WeeklyProgram({ member, today, requestedDay, revision, onConfirm
 
     <div className={styles.weekContent} key={active.start}>
       <DaySchedule date={date} showCalendar={date.available && active.kind !== 'draft'} onOpen={category => setOpened({ day, category })} />
-      <details className={`glass-surface ${styles.insights}`}>
-        <summary><Sparkles size={15} aria-hidden="true" /> BANA Insights <ChevronDown size={15} aria-hidden="true" /></summary>
+      <details className={`card ${styles.insights}`}>
+        <summary><Lightbulb size={15} aria-hidden="true" /> Nhận xét của BANA <ChevronDown size={15} aria-hidden="true" /></summary>
         <div className={styles.insightBody}>
           <p>{overview.insight}</p>
           {overview.changes && <p>{overview.changes}</p>}
@@ -259,18 +258,18 @@ export function WeeklyProgram({ member, today, requestedDay, revision, onConfirm
           {active.kind !== 'draft' && <a href={`#bana?ngay=${day}`} className={styles.textLink}>Hỏi BANA <ArrowUpRight size={15} aria-hidden="true" /></a>}
           {currentWeek && active.kind !== 'draft' && <div className={styles.checkIn}>
             <span id="program-check-in">Hôm nay bạn cảm thấy thế nào?</span>
-            <div role="group" aria-labelledby="program-check-in">{checkIns.map(({ value, label }) => <GlassButton key={value}
+            <div role="group" aria-labelledby="program-check-in">{checkIns.map(({ value, label }) => <Button key={value}
               disabled={checkingIn} aria-pressed={member.checkIns?.[today] === value} onClick={async () => {
                 setCheckingIn(true);
                 try { await onCheckIn(value); } finally { setCheckingIn(false); }
-              }}>{label}</GlassButton>)}</div>
+              }}>{label}</Button>)}</div>
             {member.checkIns?.[today] === 'tired' && <a className={styles.textLink} href={`#bana?ngay=${today}&goi-y=nghi`}>Xem lịch nghỉ <ArrowUpRight size={14} aria-hidden="true" /></a>}
           </div>}
         </div>
       </details>
-      {member.coach?.instructions && <p className={`glass-surface ${styles.coachNote}`}><strong>Chỉ dẫn của người phụ trách</strong>{member.coach.instructions}</p>}
+      {member.coach?.instructions && <p className={`card ${styles.coachNote}`}><strong>Chỉ dẫn của người phụ trách</strong>{member.coach.instructions}</p>}
       {active.kind === 'draft' && revision !== undefined && member.profile && (member.coach?.proposals.some(item => item.status === 'pending' && item.week === mondayOf(nextProgramStart(member, today)))
-        ? <p className={`glass-surface ${styles.coachNote}`}><strong>Đang chờ người phụ trách</strong>BANA đã chuẩn bị chương trình tuần mới. Người phụ trách sẽ xem xét và áp dụng.</p>
+        ? <p className={`card ${styles.coachNote}`}><strong>Đang chờ người phụ trách</strong>BANA đã chuẩn bị chương trình tuần mới. Người phụ trách sẽ xem xét và áp dụng.</p>
         : <ProgramReview member={member} today={today} revision={revision} onConfirm={onConfirm} />)}
     </div>
     {group && <GroupPanel day={day} group={group} editable={date.available && active.kind !== 'draft' && day <= today}

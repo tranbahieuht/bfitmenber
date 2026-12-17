@@ -9,7 +9,7 @@ import type { MemberState } from '../lib/member-data';
 import { logoutMember, memberCommand, refreshAccount } from '../lib/member-store';
 import { profileFieldLabels, type ProfileFields } from '../lib/member-support';
 import { blankProfile } from '../lib/onboarding';
-import { GlassButton, GlassSurface } from './glass';
+import { Button, Card } from './ui';
 import { usePhotoTimeline } from './body-progress';
 import { PhotoSlot, PhotoTips } from './photo-slot';
 import styles from './body.module.css';
@@ -95,10 +95,10 @@ export function AccountProfile({ member, email, today }: { member: MemberState; 
   return <div className={styles.account}>
     <header className={styles.accountHeader}>
       <div><p className={styles.kicker}>Tài khoản</p><h2>{member.name || 'Hồ sơ của bạn'}</h2><p>{email}</p></div>
-      <GlassButton onClick={() => void logoutMember()}><LogOut size={15} aria-hidden="true" />Đăng xuất</GlassButton>
+      <Button onClick={() => void logoutMember()}><LogOut size={15} aria-hidden="true" />Đăng xuất</Button>
     </header>
     <form className={styles.profileForm} onSubmit={save} onInput={() => setDirty(true)} key={`${member.name}:${JSON.stringify([life, body, profile])}`}>
-      <GlassSurface className={styles.card} aria-labelledby="personal-title">
+      <Card className={styles.card} aria-labelledby="personal-title">
         <h3 id="personal-title">Thông tin cá nhân</h3>
         <div className={styles.fields}>
           <label>Họ và tên<input name="name" required maxLength={40} defaultValue={member.name} autoComplete="name" /></label>
@@ -114,9 +114,9 @@ export function AccountProfile({ member, email, today }: { member: MemberState; 
           <label className={styles.wide}>Thói quen sinh hoạt<input name="routine" maxLength={220} defaultValue={profile.routine} /></label>
           <label className={styles.wide}>Mục tiêu cá nhân<input name="goal" maxLength={220} defaultValue={profile.goal} /></label>
         </div>
-      </GlassSurface>
+      </Card>
 
-      <GlassSurface className={styles.card} aria-labelledby="body-title">
+      <Card className={styles.card} aria-labelledby="body-title">
         <header><h3 id="body-title">Body Profile</h3>
           {summary.bmi !== undefined && <p className={styles.bmi}>BMI <strong>{summary.bmi.toLocaleString('vi-VN')}</strong><small>Chỉ số tham khảo cho người trưởng thành</small></p>}</header>
         <div className={styles.fields}>
@@ -131,9 +131,9 @@ export function AccountProfile({ member, email, today }: { member: MemberState; 
           <label className={styles.wide}>Giới hạn vận động, chấn thương hoặc lưu ý sức khỏe<textarea name="movementLimits" rows={2} maxLength={220} defaultValue={life.movementLimits} /></label>
         </div>
         <p className={styles.hint}>Khi có giới hạn vận động, BANA tạm giữ buổi tập mới để bạn hoặc người phụ trách xác nhận.</p>
-      </GlassSurface>
+      </Card>
 
-      <GlassSurface className={styles.card} aria-labelledby="photo-title">
+      <Card className={styles.card} aria-labelledby="photo-title">
         <h3 id="photo-title">Hình ảnh thể chất · tuần này</h3>
         <div className={styles.slots}>{angles.map(angle => <PhotoSlot key={angle} angle={angle} url={current(angle)?.url}
           onUpload={file => timeline.upload(angle, file)} onDelete={current(angle) ? () => timeline.remove(current(angle)!.id) : undefined} />)}</div>
@@ -141,25 +141,25 @@ export function AccountProfile({ member, email, today }: { member: MemberState; 
         <PhotoTips />
         <label className={styles.consent}><input type="checkbox" name="sharePhotos" defaultChecked={body.sharePhotos} />
           <span>Cho phép người phụ trách được phân công xem ảnh body để hỗ trợ chương trình. Bạn có thể tắt bất cứ lúc nào. Ảnh không được dùng để huấn luyện AI.</span></label>
-      </GlassSurface>
+      </Card>
 
       <div className={styles.saveBar}>
         {dirty && <span>Có thay đổi chưa lưu</span>}
         {status && <p role={status.failed ? 'alert' : 'status'} className={status.failed ? 'form-error' : styles.saved}>{status.text}</p>}
-        <GlassButton type="submit" className="button-bright" disabled={busy}>{busy ? 'Đang lưu…' : 'Lưu hồ sơ'}</GlassButton>
+        <Button type="submit" className="btn-primary" disabled={busy}>{busy ? 'Đang lưu…' : 'Lưu hồ sơ'}</Button>
       </div>
     </form>
 
     <CareSharing member={member} />
-    <GlassSurface className={styles.card} aria-labelledby="email-title">
+    <Card className={styles.card} aria-labelledby="email-title">
       <h3 id="email-title">Email đăng nhập</h3>
       <form className={styles.inline} onSubmit={saveEmail}>
         <label>Email mới<input name="email" type="email" required maxLength={254} autoComplete="email" placeholder={email} /></label>
         <label>Mật khẩu hiện tại<input name="password" type="password" required maxLength={128} autoComplete="current-password" /></label>
-        <GlassButton type="submit">Đổi email</GlassButton>
+        <Button type="submit">Đổi email</Button>
       </form>
       {emailStatus && <p role={emailStatus.failed ? 'alert' : 'status'} className={emailStatus.failed ? 'form-error' : styles.saved}>{emailStatus.text}</p>}
-    </GlassSurface>
+    </Card>
   </div>;
 }
 
@@ -174,7 +174,7 @@ function CareSharing({ member }: { member: MemberState }) {
     try { await memberCommand(payload); }
     finally { setPending(false); }
   }
-  return <GlassSurface className={styles.card} aria-labelledby="care-sharing">
+  return <Card className={styles.card} aria-labelledby="care-sharing">
     <h3 id="care-sharing">Chia sẻ với đội ngũ chăm sóc</h3>
     <label className={styles.consent}><input type="checkbox" checked={sharing ?? Boolean(support?.shareCare)} disabled={pending}
       onChange={async event => {
@@ -192,13 +192,13 @@ function CareSharing({ member }: { member: MemberState }) {
         {profileFieldLabels[key]} · {proposal.before[key] || 'Chưa cập nhật'} → {proposal.fields[key] || 'Xóa nội dung'}
       </li>)}</ul>
       <div className={styles.inline}>
-        <GlassButton disabled={pending} onClick={() => submit({ action: 'support.decide', id: proposal.id, accept: true })}>Xác nhận cập nhật</GlassButton>
-        <GlassButton disabled={pending} onClick={() => submit({ action: 'support.decide', id: proposal.id, accept: false })}>Từ chối</GlassButton>
+        <Button disabled={pending} onClick={() => submit({ action: 'support.decide', id: proposal.id, accept: true })}>Xác nhận cập nhật</Button>
+        <Button disabled={pending} onClick={() => submit({ action: 'support.decide', id: proposal.id, accept: false })}>Từ chối</Button>
       </div>
     </div>}
     {Boolean(support?.notes?.length) && <details open>
       <summary>Hướng dẫn từ BFit</summary>
       {support?.notes?.map(note => <article key={note.id}><small>{new Date(note.at).toLocaleDateString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' })}</small><p>{note.text}</p></article>)}
     </details>}
-  </GlassSurface>;
+  </Card>;
 }

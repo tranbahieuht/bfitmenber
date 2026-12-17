@@ -18,7 +18,7 @@ export function Title({ title, detail, children }: { title: string; detail?: str
 }
 
 export function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
-  return <section className={`glass-surface ${styles.panel}`}><header><h2>{title}</h2>{action}</header>{children}</section>;
+  return <section className={`card ${styles.panel}`}><header><h2>{title}</h2>{action}</header>{children}</section>;
 }
 
 export function Badge({ tone, children }: { tone?: 'good' | 'warn' | 'bad' | 'info'; children: ReactNode }) {

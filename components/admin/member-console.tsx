@@ -9,7 +9,7 @@ import { describeChanges } from './plan-changes';
 import { planFor, type MemberState } from '../../lib/member-data';
 import { profileFields, profileFieldLabels, type ProfileFields } from '../../lib/member-support';
 import { categories, clock, detailSummary, formatDay, mondayOf, ordered, shiftDay, validDay, type DayPlan } from '../../lib/plan';
-import { GlassButton } from '../glass';
+import { Button } from '../ui';
 import { Compare } from '../body-progress';
 import { adminCall, formatJoinDate, formatTime } from './admin-client';
 import type { LogRow, MemberDetail, Patch, PatchOutcome } from './admin-types';
@@ -217,7 +217,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
 
     <div id="member-record" role="tabpanel" aria-labelledby={`member-tab-${tab}`} className={styles.recordPanels}>
     {tab === 'overview' && <div className={styles.grid2}>
-      <section className={`glass-surface ${styles.panel}`}>
+      <section className={`card ${styles.panel}`}>
         <h2>Thông tin tài khoản</h2>
         <dl className={styles.kv}>
           <Field label="Họ và tên" value={state.name} /><Field label="Tên đăng nhập" value={member.username} />
@@ -225,30 +225,30 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
           {shareCare && <><Field label="Mục tiêu" value={state.profile?.goal} /><Field label="Chế độ chương trình" value={mode} /></>}
         </dl>
       </section>
-      <section className={`glass-surface ${styles.panel}`}>
+      <section className={`card ${styles.panel}`}>
         <h2>Tài khoản</h2>
         <p className={styles.muted}>Quản trị viên không thể xem mật khẩu. Thành viên tự đặt mật khẩu qua liên kết một lần.</p>
         <div className={styles.actions}>
           {member.status === 'locked'
-            ? <GlassButton disabled={busy} onClick={() => run({ action: 'status', status: 'active' }, 'Đã kích hoạt lại tài khoản.')}>Kích hoạt lại</GlassButton>
-            : <GlassButton disabled={busy} onClick={() => run({ action: 'status', status: 'locked' }, 'Đã tạm khóa và kết thúc mọi phiên đăng nhập.', 'Tạm khóa tài khoản này? Thành viên sẽ bị đăng xuất.')}>Tạm khóa</GlassButton>}
-          {member.status === 'invited' && <GlassButton disabled={busy} onClick={async () => {
+            ? <Button disabled={busy} onClick={() => run({ action: 'status', status: 'active' }, 'Đã kích hoạt lại tài khoản.')}>Kích hoạt lại</Button>
+            : <Button disabled={busy} onClick={() => run({ action: 'status', status: 'locked' }, 'Đã tạm khóa và kết thúc mọi phiên đăng nhập.', 'Tạm khóa tài khoản này? Thành viên sẽ bị đăng xuất.')}>Tạm khóa</Button>}
+          {member.status === 'invited' && <Button disabled={busy} onClick={async () => {
             const result = await run({ action: 'invite' }, 'Đã tạo lời mời mới.');
             const sent = result?.extra?.invitation as { delivered: boolean; link?: string } | undefined;
             if (sent?.link) setInvitation(sent.link.startsWith('#') ? `${window.location.origin}/${sent.link}` : sent.link);
-          }}>Gửi lại lời mời</GlassButton>}
-          {member.status === 'active' && admin.role === 'owner' && <GlassButton disabled={busy} onClick={async () => {
+          }}>Gửi lại lời mời</Button>}
+          {member.status === 'active' && admin.role === 'owner' && <Button disabled={busy} onClick={async () => {
             const result = await run({ action: 'reset' }, 'Đã tạo yêu cầu đặt lại mật khẩu.');
             const reset = result?.extra?.reset as { delivered: boolean; link?: string } | undefined;
             if (reset?.delivered) setNotice({ tone: 'ok', text: 'Đã gửi liên kết đặt lại mật khẩu tới email thành viên.' });
             if (reset?.link) setInvitation(reset.link.startsWith('#') ? `${window.location.origin}/${reset.link}` : reset.link);
-          }}>Đặt lại mật khẩu</GlassButton>}
-          <GlassButton disabled={busy} onClick={() => run({ action: 'deletion', requested: !member.deletionRequestedAt },
-            member.deletionRequestedAt ? 'Đã hủy yêu cầu xóa.' : 'Đã ghi nhận yêu cầu xóa.')}>{member.deletionRequestedAt ? 'Hủy yêu cầu xóa' : 'Ghi nhận yêu cầu xóa'}</GlassButton>
-          {admin.role === 'owner' && member.deletionRequestedAt && <GlassButton disabled={busy} onClick={async () => {
+          }}>Đặt lại mật khẩu</Button>}
+          <Button disabled={busy} onClick={() => run({ action: 'deletion', requested: !member.deletionRequestedAt },
+            member.deletionRequestedAt ? 'Đã hủy yêu cầu xóa.' : 'Đã ghi nhận yêu cầu xóa.')}>{member.deletionRequestedAt ? 'Hủy yêu cầu xóa' : 'Ghi nhận yêu cầu xóa'}</Button>
+          {admin.role === 'owner' && member.deletionRequestedAt && <Button disabled={busy} onClick={async () => {
             const confirmEmail = window.prompt(`Xóa vĩnh viễn tài khoản, ảnh và lịch sử. Nhập email ${member.email} để xác nhận:`);
             if (confirmEmail) await run({ action: 'delete', confirmEmail }, 'Đã xóa tài khoản.');
-          }}>Xóa vĩnh viễn</GlassButton>}
+          }}>Xóa vĩnh viễn</Button>}
         </div>
         {invitation && <div className={styles.secret}><span>Liên kết dùng một lần (hiển thị một lần, gửi riêng cho thành viên để họ tự đặt mật khẩu):</span><code>{invitation}</code></div>}
         {admin.role === 'owner' && <>
@@ -259,19 +259,19 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
           </li>)}</ul> : <p className={styles.empty}>Chưa có tài khoản người phụ trách. Tạo trong Cài đặt.</p>}
         </>}
       </section>
-      <details className={`glass-surface ${styles.panel} ${styles.full}`}>
-        <summary>Nhật ký hoạt động</summary><GlassButton onClick={refreshLogs}>Làm mới nhật ký</GlassButton>
+      <details className={`card ${styles.panel} ${styles.full}`}>
+        <summary>Nhật ký hoạt động</summary><Button onClick={refreshLogs}>Làm mới nhật ký</Button>
         <Logs rows={logs} empty="Chưa có hoạt động." />
       </details>
     </div>}
 
-    {!shareCare && tab !== 'overview' && <section className={`glass-surface ${styles.panel}`}>
+    {!shareCare && tab !== 'overview' && <section className={`card ${styles.panel}`}>
       <p>{member.status === 'locked' ? 'Dữ liệu chăm sóc và ảnh được ẩn trong thời gian tạm khóa.' : 'Thành viên có thể bật chia sẻ dữ liệu chăm sóc trong hồ sơ tài khoản.'}</p>
     </section>}
 
     {shareCare && tab === 'profile' && <>
       <ProfileRecord state={state} today={today} />
-      <form className={`glass-surface ${styles.panel} ${styles.form}`} onSubmit={saveProfile} key={member.revision}>
+      <form className={`card ${styles.panel} ${styles.form}`} onSubmit={saveProfile} key={member.revision}>
         <h2>Đề xuất cập nhật hồ sơ</h2>
         <div className={styles.fields}>
           {(Object.keys(profileFieldLabels) as (keyof ProfileFields)[]).map(key => <label key={key}>{profileFieldLabels[key]}
@@ -281,13 +281,13 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
         <label>Lý do đề xuất<input name="reason" required minLength={3} maxLength={300} /></label>
         <p className={styles.muted}>Hồ sơ được cập nhật sau khi thành viên xác nhận. Một đề xuất mới sẽ thay thế đề xuất đang chờ.</p>
         {state.support?.profileChange && <p className={styles.badge} data-tone="info">Chờ xác nhận · {formatTime(state.support.profileChange.at)}</p>}
-        <div className={styles.actions}><GlassButton type="submit" className="button-bright" disabled={busy}>Gửi đề xuất</GlassButton></div>
+        <div className={styles.actions}><Button type="submit" className="btn-primary" disabled={busy}>Gửi đề xuất</Button></div>
       </form>
     </>}
 
     {tab === 'progress' && <>
       {shareCare && <><ProgressRecord state={state} today={today} />
-      <details className={`glass-surface ${styles.panel}`}>
+      <details className={`card ${styles.panel}`}>
         <summary>Lịch sử cân nặng</summary>
         {summary.weights.length ? <div className={styles.scroll}><table className={styles.table}>
           <thead><tr><th>Tuần</th><th>Cân nặng</th><th>BMI</th><th>Ghi lúc</th></tr></thead>
@@ -295,9 +295,9 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
             <td>{summary.age !== undefined && summary.age >= 18 ? bmiOf(entry.kg, summary.height) ?? '—' : '—'}</td><td>{formatTime(entry.at)}</td></tr>)}</tbody>
         </table></div> : <p className={styles.empty}>Chưa có số đo cân nặng.</p>}
       </details></>}
-      <section className={`glass-surface ${styles.panel}`}>
+      <section className={`card ${styles.panel}`}>
         <header><h2>Ảnh tiến trình</h2>
-          {new Set(detail.photos.map(photo => photo.week)).size > 1 && !comparing && <GlassButton onClick={() => setComparing(true)}>So sánh ảnh theo tuần</GlassButton>}
+          {new Set(detail.photos.map(photo => photo.week)).size > 1 && !comparing && <Button onClick={() => setComparing(true)}>So sánh ảnh theo tuần</Button>}
         </header>
         {!detail.sharePhotos ? <p className={styles.empty}>Thành viên chưa đồng ý chia sẻ ảnh với người phụ trách.</p>
           : detail.photos.length ? <div className={styles.photos}>{detail.photos.map(photo => <figure key={photo.id}>
@@ -310,18 +310,18 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
 
     {shareCare && tab === 'schedule' && <>
       <ScheduleRecord state={state} today={today} initialDay={validDay(selectedDay) ? selectedDay : undefined} />
-      <details className={`glass-surface ${styles.panel}`}>
+      <details className={`card ${styles.panel}`}>
         <summary>Điều chỉnh chương trình của BFit và BANA</summary>
         <Logs rows={logs.filter(row => row.event.startsWith('program.') || row.event.startsWith('timelife.'))} empty="Chưa có điều chỉnh được ghi nhận." />
       </details>
     </>}
 
     {shareCare && tab === 'program' && <>
-      <section className={`glass-surface ${styles.panel}`}>
+      <section className={`card ${styles.panel}`}>
         <header><h2>Đề xuất của BANA</h2>
           <div className={styles.actions}>
-            <GlassButton disabled={busy || !state.profile} onClick={() => run({ action: 'bana.regenerate', expectedRevision: member.revision, week: monday }, 'BANA đã tạo bản xem trước cho tuần này.')}>Tạo lại tuần này</GlassButton>
-            <GlassButton disabled={busy || !state.profile} onClick={() => run({ action: 'bana.regenerate', expectedRevision: member.revision, week: shiftDay(monday, 7) }, 'BANA đã tạo bản xem trước cho tuần sau.')}>Tạo tuần sau</GlassButton>
+            <Button disabled={busy || !state.profile} onClick={() => run({ action: 'bana.regenerate', expectedRevision: member.revision, week: monday }, 'BANA đã tạo bản xem trước cho tuần này.')}>Tạo lại tuần này</Button>
+            <Button disabled={busy || !state.profile} onClick={() => run({ action: 'bana.regenerate', expectedRevision: member.revision, week: shiftDay(monday, 7) }, 'BANA đã tạo bản xem trước cho tuần sau.')}>Tạo tuần sau</Button>
           </div>
         </header>
         {!state.profile && <p className={styles.muted}>Thành viên chưa hoàn tất thiết lập ban đầu nên BANA chưa có dữ liệu để xây dựng chương trình.</p>}
@@ -339,9 +339,9 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
               {Object.entries(proposal.days).sort(([a], [b]) => a.localeCompare(b)).map(([day, plan]) => <div key={day}><h3>{formatDay(day)}</h3><DayList plan={plan} /></div>)}
             </details>
             {editing?.id !== proposal.id && <div className={styles.actions}>
-              <GlassButton className="button-bright" disabled={busy} onClick={() => run({ action: 'proposal.decide', expectedRevision: member.revision, id: proposal.id, approve: true }, 'Đã duyệt và áp dụng cho thành viên.')}>Duyệt</GlassButton>
-              {proposal.trigger !== 'schedule' && <GlassButton disabled={busy} onClick={() => setEditing({ id: proposal.id, days: proposal.days, summary: proposal.summary })}>Chỉnh trước khi áp dụng</GlassButton>}
-              <GlassButton disabled={busy} onClick={() => run({ action: 'proposal.decide', expectedRevision: member.revision, id: proposal.id, approve: false }, 'Đã từ chối. Lịch hiện tại được giữ nguyên.')}>Từ chối</GlassButton>
+              <Button className="btn-primary" disabled={busy} onClick={() => run({ action: 'proposal.decide', expectedRevision: member.revision, id: proposal.id, approve: true }, 'Đã duyệt và áp dụng cho thành viên.')}>Duyệt</Button>
+              {proposal.trigger !== 'schedule' && <Button disabled={busy} onClick={() => setEditing({ id: proposal.id, days: proposal.days, summary: proposal.summary })}>Chỉnh trước khi áp dụng</Button>}
+              <Button disabled={busy} onClick={() => run({ action: 'proposal.decide', expectedRevision: member.revision, id: proposal.id, approve: false }, 'Đã từ chối. Lịch hiện tại được giữ nguyên.')}>Từ chối</Button>
             </div>}
           </>}
 
@@ -359,18 +359,18 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
 
     {shareCare && tab === 'program' && <>
       <ProgramRecord state={state} today={today} />
-      <details className={`glass-surface ${styles.panel}`}><summary>Khóa chương trình · {locks.length} đang áp dụng</summary>
+      <details className={`card ${styles.panel}`}><summary>Khóa chương trình · {locks.length} đang áp dụng</summary>
       <div className={styles.grid2}>
-      <section className={`glass-surface ${styles.panel}`}>
+      <section className={`card ${styles.panel}`}>
         <h2>Khóa đang áp dụng</h2>
         {locks.length ? <ul className={styles.list}>{locks.map((lock: CoachLock) => <li key={lock.id}>
           <span>{lockScopeLabels[lock.scope]} · {lock.scope === 'week' || lock.scope === 'group' && !lock.singleDay ? `tuần ${formatDay(lock.day)}` : formatDay(lock.day)}
             {lock.activityId && ` · ${planFor(state, lock.day).activities.find(item => item.id === lock.activityId)?.title ?? 'Hoạt động đã thay đổi'}`}
             {lock.category ? ` · ${categories.find(item => item.id === lock.category)?.name}` : ''}<br /><small>{lock.reason} · {lock.by} · {formatTime(lock.at)} · {lock.until ? `đến ${formatTime(lock.until)}` : 'đến khi mở thủ công'}</small></span>
-          <GlassButton disabled={busy} onClick={() => run({ action: 'lock.remove', expectedRevision: member.revision, id: lock.id }, 'Đã mở khóa.')}>Mở khóa</GlassButton>
+          <Button disabled={busy} onClick={() => run({ action: 'lock.remove', expectedRevision: member.revision, id: lock.id }, 'Đã mở khóa.')}>Mở khóa</Button>
         </li>)}</ul> : <p className={styles.empty}>Chưa có khóa nào. BANA được tối ưu theo chế độ {mode}.</p>}
       </section>
-      <form className={`glass-surface ${styles.panel} ${styles.form}`} onSubmit={addLock}>
+      <form className={`card ${styles.panel} ${styles.form}`} onSubmit={addLock}>
         <h2>Khóa ngày, nhóm hoặc tuần</h2>
         <div className={styles.fields}>
           <label>Phạm vi<select name="scope" defaultValue="day">{(['day', 'group', 'week'] as const).map(scope => <option key={scope} value={scope}>{lockScopeLabels[scope]}</option>)}</select></label>
@@ -380,15 +380,15 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
         </div>
         <label>Lý do<input name="reason" required minLength={3} maxLength={300} /></label>
         <p className={styles.muted}>Khóa hoạt động riêng lẻ ngay trong trình chỉnh chương trình. Khóa vẫn tuân thủ kiểm tra an toàn.</p>
-        <div className={styles.actions}><GlassButton type="submit" className="button-bright" disabled={busy}>Thêm khóa</GlassButton></div>
+        <div className={styles.actions}><Button type="submit" className="btn-primary" disabled={busy}>Thêm khóa</Button></div>
       </form>
       </div></details>
 
-      <details className={`glass-surface ${styles.panel}`}>
+      <details className={`card ${styles.panel}`}>
         <summary>Chế độ vận hành và chỉ dẫn cho BANA</summary>
         <div className={styles.actions} role="radiogroup" aria-label="Chế độ">
-          {programModes.map(value => <GlassButton key={value} aria-pressed={mode === value} className={mode === value ? 'button-bright' : ''} disabled={busy || mode === value}
-            onClick={() => run({ action: 'mode', expectedRevision: member.revision, mode: value }, `Đã chuyển sang ${value}.`)}>{value}</GlassButton>)}
+          {programModes.map(value => <Button key={value} aria-pressed={mode === value} className={mode === value ? 'btn-primary' : ''} disabled={busy || mode === value}
+            onClick={() => run({ action: 'mode', expectedRevision: member.revision, mode: value }, `Đã chuyển sang ${value}.`)}>{value}</Button>)}
         </div>
         <p className={styles.muted}>{modeLabels[mode].detail}</p>
         <form className={styles.form} key={member.revision} onSubmit={event => {
@@ -400,28 +400,28 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
             <option value="normal">Theo hồ sơ và mức phục hồi</option><option value="lighter">Giảm cường độ</option><option value="rest">Tạm ngưng xếp vận động</option>
           </select></label>
           <label>Chỉ dẫn cho BANA<textarea name="instructions" rows={3} defaultValue={state.coach?.instructions ?? ''} maxLength={600} /></label>
-          <div><GlassButton type="submit" disabled={busy}>Lưu chỉ dẫn</GlassButton></div>
+          <div><Button type="submit" disabled={busy}>Lưu chỉ dẫn</Button></div>
         </form>
       </details>
-      <details className={`glass-surface ${styles.panel}`}>
+      <details className={`card ${styles.panel}`}>
         <summary>Chỉnh chương trình chăm sóc</summary>
         <ProgramEditor state={state} revision={member.revision} today={today} patch={patch} />
       </details>
-      <details className={`glass-surface ${styles.panel}`}>
+      <details className={`card ${styles.panel}`}>
         <summary>Lịch sử phiên bản</summary>
         {detail.versions.length ? <div className={styles.scroll}><table className={styles.table}>
           <thead><tr><th>#</th><th>Thời gian</th><th>Nguồn</th><th>Người thực hiện</th><th>Lý do</th><th /></tr></thead>
           <tbody>{detail.versions.map(version => <tr key={version.id}><td>{version.revision}</td><td>{formatTime(version.at)}</td><td>{version.source}</td>
             <td>{version.actor}</td><td>{version.reason}</td>
-            <td><GlassButton disabled={busy} onClick={() => {
+            <td><Button disabled={busy} onClick={() => {
               const reason = window.prompt('Lý do khôi phục lịch về trước phiên bản này:');
               if (reason && reason.trim().length >= 3) void run({ action: 'version.restore', expectedRevision: member.revision, versionId: version.id, reason: reason.trim() }, 'Đã khôi phục. Thành viên nhận lịch cũ ở lần đồng bộ tiếp theo.');
-            }}>Khôi phục bản trước</GlassButton></td></tr>)}</tbody>
+            }}>Khôi phục bản trước</Button></td></tr>)}</tbody>
         </table></div> : <p className={styles.empty}>Chưa có phiên bản nào. Mỗi lần lưu, duyệt hoặc khôi phục sẽ tạo một phiên bản.</p>}
       </details>
     </>}
 
-    {shareCare && tab === 'progress' && <><section className={`glass-surface ${styles.panel}`}>
+    {shareCare && tab === 'progress' && <><section className={`card ${styles.panel}`}>
       <h2>Cập nhật tiến trình theo tuần</h2>
       {weeks.length ? <div className={styles.scroll}><table className={styles.table}>
         <thead><tr><th>Tuần</th><th>Cân nặng</th><th>Năng lượng</th><th>Giấc ngủ</th><th>Mức phù hợp</th><th>Khó khăn / ghi chú</th><th>Đánh giá BANA</th></tr></thead>
@@ -433,7 +433,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
           </small></> : '—'}</td></tr>)}</tbody>
       </table></div> : <p className={styles.empty}>Thành viên chưa cập nhật tiến trình tuần nào.</p>}
     </section>
-    <section className={`glass-surface ${styles.panel}`}>
+    <section className={`card ${styles.panel}`}>
       <h2>Ghi chú chuyên môn</h2>
       <form className={styles.form} onSubmit={async event => {
         event.preventDefault();
@@ -442,7 +442,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
         if (result && !result.error) element.reset();
       }}>
         <label>Hướng dẫn gửi thành viên<textarea name="note" rows={3} required minLength={3} maxLength={800} /></label>
-        <div><GlassButton type="submit" className="button-bright" disabled={busy}>Gửi hướng dẫn</GlassButton></div>
+        <div><Button type="submit" className="btn-primary" disabled={busy}>Gửi hướng dẫn</Button></div>
       </form>
       {state.support?.notes?.length ? <ul className={styles.list}>{state.support.notes.map(note => <li key={note.id}>{note.text}<small>{formatTime(note.at)}</small></li>)}</ul>
         : <p className={styles.empty}>Chưa có hướng dẫn đã gửi.</p>}
