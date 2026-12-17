@@ -28,7 +28,6 @@ export function ProfileRecord({ state, today }: { state: MemberState; today: str
   const profile = state.profile;
   const latestSleep = Object.entries(state.life?.checkIns ?? {}).filter(([, check]) => check.sleepMinutes !== undefined || check.sleepQuality !== undefined)
     .sort(([a], [b]) => b.localeCompare(a))[0];
-  const notes = state.life?.memories?.filter(item => !item.until || item.until >= today) ?? [];
   const goal = life?.goal && lifeGoalLabels[life.goal];
   return <section className={`glass-surface ${styles.panel}`}>
     <h2>Hồ sơ do thành viên cung cấp</h2>
@@ -70,9 +69,6 @@ export function ProfileRecord({ state, today }: { state: MemberState; today: str
         <Field label="Mục tiêu nước" value={profile?.hydrationMl && `${profile.hydrationMl} ml/ngày`} />
       </dl></div>
     </div>
-    <h3>Thông tin thành viên lưu cho BANA</h3>
-    {notes.length ? <ul className={styles.list}>{notes.map(item => <li key={item.id}>{item.value}<small>{formatTime(item.at)}</small></li>)}</ul>
-      : <p className={styles.empty}>Chưa cập nhật</p>}
   </section>;
 }
 
@@ -90,8 +86,16 @@ function calendarDays(day: string, weekly: boolean) {
   return weekly ? Array.from({ length: 7 }, (_, index) => shiftDay(mondayOf(day), index)) : [day];
 }
 
-export function ScheduleRecord({ state, today }: { state: MemberState; today: string }) {
-  const [selected, setSelected] = useState(today);
+function activityStatus(state: MemberState, day: string, item: { id: string; completed: boolean; skipped?: boolean }) {
+  const move = state.life?.deferred?.find(entry => !entry.undone &&
+    (entry.sourceDay === day && entry.before.id === item.id || entry.targetDay === day && entry.target.id === item.id));
+  if (move?.sourceDay === day) return `Dời sang ${formatDay(move.targetDay)}`;
+  const status = item.completed ? 'Đã hoàn thành' : state.life?.movementHolds?.[day]?.includes(item.id) ? 'Tạm nghỉ' : item.skipped ? 'Đã bỏ qua' : 'Dự kiến';
+  return move ? `${status} · Dời từ ${formatDay(move.sourceDay)}` : status;
+}
+
+export function ScheduleRecord({ state, today, initialDay }: { state: MemberState; today: string; initialDay?: string }) {
+  const [selected, setSelected] = useState(initialDay ?? today);
   const [weekly, setWeekly] = useState(false);
   const changes = state.history ?? [];
   return <section className={`glass-surface ${styles.panel}`}>
@@ -121,8 +125,8 @@ export function ScheduleRecord({ state, today }: { state: MemberState; today: st
             : task?.source === 'bana' ? 'BANA ghi nhận công việc' : item.origin === 'member' ? 'Thành viên' : 'Khung giờ theo hồ sơ';
           const changed = adjusted.has(item.id) || stored && (stored.start !== item.start || stored.duration !== item.duration);
           return <li key={item.id}><div><strong>{item.title}</strong><br /><small>{clock(item.start)} – {clock(item.start + item.duration)}{label ? ` · ${label}` : ''}</small></div>
-            <div className={styles.recordTags}><span>{source}</span>{changed && <span>Đã điều chỉnh</span>}
-              {item.completed && <span data-tone="good">Thành viên đã hoàn thành</span>}{item.skipped && <span>Đã bỏ qua</span>}</div></li>;
+            <div className={styles.recordTags}><span>{source}</span>{changed && <span>{stored ? `Dự kiến ban đầu · ${clock(stored.start)}–${clock(stored.start + stored.duration)}` : 'Đã điều chỉnh'}</span>}
+              <span data-tone={item.completed ? 'good' : undefined}>{activityStatus(state, day, item)}</span></div></li>;
         })}</ul> : <p className={styles.empty}>Chưa có hoạt động đã xếp giờ.</p>}
         {pending.length > 0 && <details><summary>Công việc chưa xếp giờ ({pending.length})</summary><ul className={styles.list}>{pending.map(task => <li key={task.id}>
           {task.title}<small>{taskLabels[task.kind]} · {task.source === 'member' ? 'Thành viên' : 'BANA ghi nhận'}{task.start !== undefined ? ` · Muốn bắt đầu ${clock(task.start)}` : ''}
@@ -158,7 +162,7 @@ export function ProgramRecord({ state, today }: { state: MemberState; today: str
           {!view.available ? <p className={styles.empty}>Chưa có kế hoạch cho ngày này.</p> : <div className={styles.grid2}>{view.groups.map(group => <article key={group.id} className={styles.recordDay}>
             <h3>{group.name}</h3><p className={styles.muted}>{group.title} · {group.metric}</p>
             <ul className={styles.list}>{group.tasks.map(item => <li key={item.id}><span>{item.title}{'detail' in item && item.detail && <><br /><small>{[detailSummary(item.detail), item.detail.note].filter(Boolean).join(' · ')}</small></>}</span>
-              <small>{'start' in item ? `${clock(item.start)} · ${formatDuration(item.duration)}` : 'Thói quen'}{item.completed ? ' · Đã hoàn thành' : ''}</small></li>)}</ul>
+              <small>{'start' in item ? `${clock(item.start)} · ${formatDuration(item.duration)}` : 'Thói quen'} · {activityStatus(state, day, item)}</small></li>)}</ul>
             <details><summary>Hướng dẫn</summary><ul>{group.steps.map(step => <li key={step}>{step}</li>)}</ul>{group.alternative && <p>{group.alternative}</p>}</details>
           </article>)}</div>}
         </details>;

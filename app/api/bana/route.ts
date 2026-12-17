@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import type { ChatEntry } from '../../../lib/bana';
+import { supersedeTurn } from '../../../lib/bana-conversation';
 import { allowsAutomaticChange, decideSchedule, scheduleLock } from '../../../lib/member-actions';
 import { localDay, localMinute } from '../../../lib/plan';
 import { actionFingerprint, allowAccountAction, authorizedOrigin, cookieName, findAccount, receiptFor, saveState } from '../../../lib/server/accounts';
@@ -77,27 +78,25 @@ async function completeReply(account: MemberAccount, token: string | undefined, 
     const zone = lifeTimeZone(account.state.life);
     const today = localDay(zone, now);
     const todayMinute = localMinute(zone, now);
-    const last = history.at(-1);
-    const previousMessage = last?.role === 'bana' && last.text.endsWith('?') ? history.findLast(entry => entry.role === 'member')?.text : undefined;
-    const { proposal: suggested, text, record, tasks, requireApproval, fallback } = await replyToMember(
-      { member: account.state, day, today, minute: todayMinute, message, previousMessage }, history, signal);
+    const { proposal: suggested, text, record, tasks, requireApproval, fallback, pending, supersedes } = await replyToMember(
+      { member: account.state, day, today, minute: todayMinute, at: +now, message }, history, signal);
     stage?.('checking');
-    let state = account.state;
+    let state = supersedes ? supersedeTurn(account.state, thread, supersedes) : account.state;
     const logs: Omit<LogEntry, 'memberId'>[] = [];
     // A suggestion that touches a coach-locked activity or day is never offered.
     const blocked = suggested && scheduleLock(state, suggested, +now);
-    const draft = blocked ? undefined : suggested;
+    const draft = blocked || !suggested ? undefined : { ...suggested, expiresAt: +now + 24 * 60 * 60_000 };
     if (blocked && suggested) logs.push({ actor: 'BANA', source: 'BANA', event: 'chat.proposal', outcome: 'rejected',
       summary: `Ngày ${suggested.day}: đề xuất ${suggested.changes.length} thay đổi bị từ chối vì người phụ trách đã khóa (${blocked.scope}).` });
     if (fallback) logs.push({ actor: 'BANA', source: 'BANA', event: 'chat.fallback', outcome: 'error', summary: 'Dịch vụ phân tích ngoài không phản hồi. BANA dùng quy tắc nội bộ.' });
     const outcome = record && runLifeAction(state, record, { today, minute: todayMinute, at: +now }, entryId);
     if (outcome && 'state' in outcome) state = outcome.state;
-    const answer: ChatEntry = { id: crypto.randomUUID(), role: 'bana', replyTo: entryId, proposal: draft,
+    const answer: ChatEntry = { id: crypto.randomUUID(), role: 'bana', replyTo: entryId, proposal: draft, pending: blocked ? undefined : pending,
       taskDraft: tasks?.length ? { id: crypto.randomUUID(), at: +now, tasks } : undefined,
       text: blocked ? 'Phần lịch này đang được người phụ trách khóa, nên BANA giữ nguyên. Bạn có thể nhắn người phụ trách nếu cần thay đổi.'
         : outcome && 'issue' in outcome ? outcome.issue : text };
     const entry: ChatEntry = { id: entryId, role: 'member', text: message };
-    state = { ...state, chats: { ...state.chats, [thread]: [...history, entry, answer] } };
+    state = { ...state, chats: { ...state.chats, [thread]: [...state.chats[thread] ?? [], entry, answer] } };
     if (draft) {
       if (!requireApproval && allowsAutomaticChange(state, draft)) {
         const result = decideSchedule(state, draft, true, today, +now);

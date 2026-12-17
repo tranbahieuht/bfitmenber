@@ -10,7 +10,8 @@ export const runtime = 'nodejs';
 const missing = () => new NextResponse('Not found', { status: 404, headers: { 'Cache-Control': 'no-store' } });
 
 async function photoConsent(memberId: string) {
-  const [row] = await accountRows<{ state: string }>('SELECT state FROM bfit_member.members WHERE id = $1', [memberId]);
+  const [row] = await accountRows<{ state: string }>(`SELECT state FROM bfit_member.members WHERE id = $1
+    AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access WHERE member_id = $1 AND status = 'locked')`, [memberId]);
   return Boolean(row && JSON.parse(row.state).body?.profile?.sharePhotos);
 }
 

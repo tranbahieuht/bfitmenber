@@ -10,11 +10,14 @@ export interface Receipt { action: string; requestId: string; fingerprint: strin
 
 export class AccountStorageUnavailable extends Error {}
 
-const update = 'UPDATE bfit_member.members SET state = $1, revision = revision + 1 WHERE id = $2 AND revision = $3 RETURNING id';
+const update = `UPDATE bfit_member.members SET state = $1, revision = revision + 1 WHERE id = $2 AND revision = $3
+  AND NOT EXISTS (SELECT 1 FROM bfit_member.member_access a WHERE a.member_id = $2 AND a.status = 'locked') RETURNING id`;
 const audit = 'INSERT INTO bfit_member.member_action_receipts (member_id, request_id, fingerprint, action, at) VALUES ($1,$2,$3,$4,$5)';
 
 let sqlite: DatabaseSync | undefined;
-let sql: ReturnType<typeof postgres> | undefined;
+// Route Handlers and Server Components can load separate copies of this module.
+// Share one bounded connection pool in the same Node process.
+const pools = globalThis as typeof globalThis & { bfitPostgres?: { url: string; db: ReturnType<typeof postgres> } };
 
 function local() {
   if (sqlite) return sqlite;
@@ -115,8 +118,13 @@ async function migrate(db: Remote) {
 
 function remote() {
   const url = process.env.BFIT_POSTGRES_URL || (process.env.VERCEL === '1' ? process.env.DATABASE_URL : undefined);
-  if (url && !sql) sql = postgres(url, { prepare: false, max: 3, max_pipeline: 1, idle_timeout: 20, connect_timeout: 8 });
-  return sql;
+  if (!url) return undefined;
+  if (pools.bfitPostgres?.url !== url) {
+    // Single-session servers (including PGlite) cannot multiplex extended queries safely.
+    const max = process.env.BFIT_POSTGRES_POOL_SIZE === '1' ? 1 : 3;
+    pools.bfitPostgres = { url, db: postgres(url, { prepare: false, max, max_pipeline: 1, idle_timeout: 20, connect_timeout: 8 }) };
+  }
+  return pools.bfitPostgres.db;
 }
 
 async function ready() {
@@ -163,7 +171,11 @@ export async function accountRows<T extends Record<string, unknown>>(query: stri
     if (db) return await db.unsafe<T[]>(query, values);
     await localQueue;
     return localRows<T>(query, values);
-  } catch { throw new AccountStorageUnavailable(); }
+  } catch (error) {
+    const code = (error as { code?: string })?.code;
+    if (code && /^[A-Z0-9_]{3,40}$/.test(code)) console.error('BFit storage query failed', code);
+    throw new AccountStorageUnavailable();
+  }
 }
 
 export class TransactionConflict extends Error {}

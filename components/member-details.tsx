@@ -27,6 +27,7 @@ interface SettingsProps {
   section: 'ho-so' | 'chung' | 'bana';
   name: string;
   mode: Autonomy;
+  manualReview: boolean;
   protectedTime?: readonly [number, number];
   accountEmail?: string;
   onName: (name: string) => Promise<boolean>;
@@ -36,12 +37,12 @@ interface SettingsProps {
 }
 
 const modes: { id: Autonomy; label: string; explanation: string }[] = [
-  { id: 'manual', label: 'Manual', explanation: 'Bạn xác nhận mỗi đề xuất trước khi BANA áp dụng.' },
-  { id: 'assisted', label: 'Assisted', explanation: 'BANA có thể tự dời buổi tập tối đa 30 phút khi giữ nguyên thời lượng. Thay đổi khác cần xác nhận.' },
-  { id: 'adaptive', label: 'Adaptive', explanation: 'BANA có thể tự dời mục linh hoạt khi giữ nguyên thời lượng. Thêm lịch hoặc đổi thời lượng cần xác nhận.' },
+  { id: 'manual', label: 'Luôn hỏi tôi', explanation: 'Bạn xác nhận mỗi đề xuất trước khi BANA áp dụng.' },
+  { id: 'assisted', label: 'Hỗ trợ dời buổi tập', explanation: 'BANA có thể tự dời buổi tập tối đa 30 phút khi giữ nguyên thời lượng. Thay đổi khác cần xác nhận.' },
+  { id: 'adaptive', label: 'Linh hoạt theo lịch', explanation: 'BANA có thể tự dời mục linh hoạt khi giữ nguyên thời lượng. Thêm lịch hoặc đổi thời lượng cần xác nhận.' },
 ];
 
-export function MemberSettings({ section, name, mode, protectedTime, accountEmail, onName, onMode, onProtect, onExport }: SettingsProps) {
+export function MemberSettings({ section, name, mode, manualReview, protectedTime, accountEmail, onName, onMode, onProtect, onExport }: SettingsProps) {
   const [busy, setBusy] = useState(false);
   const [issue, setIssue] = useState('');
   async function save(event: FormEvent<HTMLFormElement>) {
@@ -82,6 +83,7 @@ export function MemberSettings({ section, name, mode, protectedTime, accountEmai
       {section === 'bana' && <GlassSurface className="detail-card" aria-labelledby="bana-settings">
         <div className="detail-icon"><ShieldCheck size={22} /></div>
         <h2 id="bana-settings">Quyền điều chỉnh của BANA</h2>
+        {manualReview && <p>Chương trình đang do người phụ trách quản lý. Mọi đề xuất điều chỉnh vẫn cần họ duyệt dù bạn chọn mức nào.</p>}
         <fieldset className="autonomy-options" disabled={busy}>
           <legend className="sr-only">Mức chủ động của BANA</legend>
           {modes.map(item => <label key={item.id}><input type="radio" name="autonomy" value={item.id} checked={mode === item.id} onChange={async () => {

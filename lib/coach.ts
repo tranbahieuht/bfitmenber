@@ -1,3 +1,4 @@
+import type { ScheduleProposal } from './bana';
 import { ageOn, bodyWeek } from './body';
 import type { MemberState } from './member-data';
 import type { ProgramOverview, ProgramWeek } from './onboarding';
@@ -34,7 +35,11 @@ export interface CoachProposal {
   id: string;
   week: string;
   at: number;
-  trigger: 'admin' | 'member' | 'weekly-review';
+  trigger: 'admin' | 'member' | 'weekly-review' | 'schedule';
+  // The reviewed execution override is never substituted for an approved weekly baseline.
+  schedule?: ScheduleProposal;
+  operation?: 'apply' | 'tasks' | 'undo';
+  zone?: string;
   status: 'pending' | 'approved' | 'rejected';
   summary: string;
   days: Record<string, DayPlan>;

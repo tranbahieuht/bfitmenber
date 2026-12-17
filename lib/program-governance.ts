@@ -1,8 +1,11 @@
 import { createHash } from 'node:crypto';
 import { baselineWeek, checkPlan, dayFrozen, lockFor, restoreSnapshot, snapshotDays, stampLocks, supervised, type CoachLock, type CoachProposal, type LockScope, type ProgramMode, type ProgramSnapshot } from './coach';
+import { planMemberDay } from './day-planner';
+import { lifeTimeZone } from './life-data';
+import { elapsedChange, recordSchedule, reverseSchedule, scheduleLock, validateSchedule } from './member-actions';
 import { planFor, type MemberState } from './member-data';
 import { buildProgram, type ProgramOverview, type WeeklyReview } from './onboarding';
-import { categories, mondayOf, ordered, shiftDay, type Activity, type Category, type DayPlan } from './plan';
+import { categories, localMinute, mondayOf, ordered, shiftDay, type Activity, type Category, type DayPlan } from './plan';
 
 export type Outcome = { state: MemberState; before: ProgramSnapshot; after: ProgramSnapshot; warnings: string[] } | { issue: string; details?: string[] };
 type Builder = typeof buildProgram;
@@ -23,10 +26,11 @@ function assessDays(member: MemberState, days: Record<string, DayPlan>, today: s
 
 function proposalBasis(member: MemberState, days: string[], today: string) {
   const adjacent = sortedDays(days.flatMap(day => [shiftDay(day, -1), day, shiftDay(day, 1)]));
-  return createHash('sha256').update(JSON.stringify({
+  return createHash('sha256').update(canonical({
     days: adjacent.map(day => planFor(member, day, today)),
     profile: member.profile, lifestyle: member.life?.profile, protectedTime: member.protectedTime,
     instructions: member.coach?.instructions, guidance: member.coach?.guidance,
+    locks: member.coach?.locks, mode: member.coach?.mode,
   })).digest('hex');
 }
 
@@ -139,7 +143,8 @@ export function draftProgram(member: MemberState, week: string, today: string, n
     summary: built.overview.changes ?? built.overview.insight,
   };
   const base = supervised(member, now).coach!;
-  const proposals = [proposal, ...base.proposals.filter(item => !(item.status === 'pending' && item.week === monday))].slice(0, 12);
+  const proposals = [proposal, ...base.proposals.filter(item => item.status === 'pending' && (item.week !== monday || item.trigger === 'schedule')),
+    ...base.proposals.filter(item => item.status !== 'pending').slice(0, 12)];
   return { state: { ...member, coach: { ...base, proposals, updatedAt: now } }, proposal };
 }
 
@@ -183,12 +188,54 @@ export function applyProgramDays(member: MemberState, days: Record<string, DayPl
   return { state, before, after: snapshotDays(state, targets), warnings: validation.warnings };
 }
 
+// A one-day execution change must pass the same checks twice. Approval never rebuilds
+// an entire week and never copies a member's personal tasks from a client payload.
+function approveSchedule(member: MemberState, proposal: CoachProposal, today: string, now: number): Outcome {
+  const draft = proposal.schedule;
+  const zone = lifeTimeZone(member.life);
+  const minute = localMinute(zone, new Date(now));
+  const stale = { issue: 'Lịch, giới hạn hoặc giờ trống đã thay đổi. Hãy đề nghị thành viên xem lại lịch.' };
+  if (!draft || proposal.zone !== zone || elapsedChange(draft, today, minute) || scheduleLock(member, draft, now)) return stale;
+  const day = draft.day;
+  let state: MemberState;
+  if (proposal.operation === 'undo') {
+    if (member.undo[day]?.id !== draft.id) return stale;
+    const result = reverseSchedule(member, day, today, now, minute);
+    if (result.error) return { issue: result.error };
+    state = result.state;
+  } else {
+    if (member.decisions[draft.id] !== 'pending' || draft.expiresAt && draft.expiresAt <= now) return stale;
+    if (proposal.operation === 'tasks') {
+      const updated = planMemberDay(member, day, today, minute, now);
+      if (updated.plan.status === 'infeasible' || canonical(updated.draft.changes) !== canonical(draft.changes)) return stale;
+    }
+    const plan = validateSchedule(member, draft, today);
+    if (!plan) return stale;
+    state = recordSchedule(member, draft, plan, now);
+  }
+  if (canonical(planFor(state, day)) !== canonical(proposal.days[day])) return stale;
+  const { errors, warnings } = assessDays(member, proposal.days, today);
+  if (errors.length) return { issue: 'Lịch không còn phù hợp.', details: errors };
+  return { state, before: snapshotDays(member, [day]), after: snapshotDays(state, [day]), warnings };
+}
+
 export function decideProposal(member: MemberState, id: string, approve: boolean, by: string, today: string, now: number, edited?: Record<string, DayPlan>): Outcome {
   const proposal = member.coach?.proposals.find(item => item.id === id);
   if (!proposal || proposal.status !== 'pending') return { issue: 'Đề xuất không còn chờ duyệt.' };
   const mark = (state: MemberState): MemberState => ({ ...state, coach: { ...state.coach!, updatedAt: now,
     proposals: state.coach!.proposals.map(item => item.id === id ? { ...item, status: approve ? 'approved' : 'rejected', decidedAt: now, decidedBy: by } : item) } });
-  if (!approve) return { state: mark(member), before: {}, after: {}, warnings: [] };
+  if (!approve) {
+    const state = mark(member);
+    if (proposal.schedule && proposal.operation !== 'undo') {
+      state.decisions = { ...member.decisions, [proposal.schedule.id]: 'rejected' };
+    }
+    return { state, before: {}, after: {}, warnings: [] };
+  }
+  if (proposal.trigger === 'schedule') {
+    if (edited) return { issue: 'Chỉ có thể duyệt hoặc từ chối đúng thay đổi thành viên đã xác nhận.' };
+    const result = approveSchedule(member, proposal, today, now);
+    return 'issue' in result ? result : { ...result, state: mark(result.state) };
+  }
   if (!proposal.basis || proposal.basis !== proposalBasis(member, Object.keys(proposal.days), today)) {
     return { issue: 'Lịch hoặc hồ sơ đã thay đổi sau khi tạo đề xuất. Hãy tạo lại đề xuất trước khi duyệt.' };
   }
@@ -196,7 +243,10 @@ export function decideProposal(member: MemberState, id: string, approve: boolean
   if (edited && Object.entries(edited).some(([day, plan]) => !samePersonal(proposal.days[day], plan) || !sameRecords(proposal.days[day], plan))) {
     return { issue: 'Chỉ chỉnh được nội dung chăm sóc trong đề xuất. Lịch cá nhân và dữ liệu đã ghi nhận phải được giữ nguyên.' };
   }
-  const result = applyProgramDays(member, edited ?? proposal.days, proposal.overview, today, now);
+  if (Object.keys(proposal.days).some(day => day < today || dayFrozen(member, day, now))) {
+    return { issue: 'Đề xuất chứa ngày đã qua hoặc đã khóa. Hãy tạo lại trước khi duyệt.' };
+  }
+  const result = applyProgramDays(member, { ...proposal.days, ...edited }, proposal.overview, today, now);
   if ('issue' in result) return result;
   const state = mark(edited ? protectCoachChanges(result.state, member, Object.keys(edited), now, by) : result.state);
   return { ...result, state, after: snapshotDays(state, Object.keys(result.after)) };
@@ -227,6 +277,19 @@ export function restoreProgramVersion(member: MemberState, snapshot: ProgramSnap
   }
   const { errors: details, warnings } = assessDays(member, Object.fromEntries(touched.map(day => [day, planFor(state, day)])), today);
   if (details.length) return { issue: 'Phiên bản cũ chưa đạt điều kiện an toàn với lịch hiện tại.', details };
+  // A rollback may replace the automatic hold from a prior coach edit, but
+  // never an explicit lock or a member's own hold underneath a coach lock.
+  state = stampLocks(state, now);
+  const explicit = member.coach ? { ...member, coach: { ...member.coach, locks: member.coach.locks.filter(lock => !lock.singleDay) } } : member;
+  for (const day of touched) {
+    const next = planFor(state, day);
+    const changedHold = planFor(member, day).activities.some(item =>
+      (item.adminLock ? item.adminLock.prior : item.locked) && !personal(item) &&
+      canonical(item) !== canonical(next.activities.find(entry => entry.id === item.id)));
+    if (changedHold || changedLockedItems(explicit, day, next, today, now)) {
+      return { issue: 'Phiên bản cũ sẽ thay đổi nội dung đang khóa. Kiểm tra khóa trước khi khôi phục.' };
+    }
+  }
   state = protectCoachChanges(state, member, touched, now, by);
   return { state, before: snapshotDays(member, touched), after: snapshotDays(state, touched), warnings };
 }
@@ -247,7 +310,22 @@ export function addLock(member: MemberState, input: LockInput, by: string, now: 
   const lock: CoachLock = { id: crypto.randomUUID(), scope: input.scope, day, at: now, by, reason: input.reason,
     ...(input.scope === 'activity' ? { activityId: input.activityId } : {}), ...(input.scope === 'group' ? { category: input.category } : {}),
     ...(input.until ? { until: input.until } : {}) };
-  return { state: stampLocks({ ...member, coach: { ...base, locks: [...base.locks, lock], updatedAt: now } }, now), lock };
+  const state = stampLocks({ ...member, coach: { ...base, locks: [...base.locks, lock], updatedAt: now } }, now);
+  // Withdrawing a lock later must not revive a previously invalidated preview.
+  const issued = { ...state.issued };
+  const decisions = { ...state.decisions };
+  for (const draft of Object.values(issued)) {
+    if (scheduleLock(state, draft, now)) {
+      decisions[draft.id] = 'stale';
+      delete issued[draft.id];
+    }
+  }
+  const proposals = state.coach!.proposals.map(item => {
+    if (!item.schedule || item.status !== 'pending' || !scheduleLock(state, item.schedule, now)) return item;
+    if (item.operation !== 'undo') decisions[item.schedule.id] = 'stale';
+    return { ...item, status: 'rejected' as const, decidedAt: now, decidedBy: by, issues: [...item.issues, 'Lịch đã được khóa.'] };
+  });
+  return { state: { ...state, coach: { ...state.coach!, proposals }, issued, decisions }, lock };
 }
 
 export function removeLock(member: MemberState, id: string, now: number): MemberState | undefined {

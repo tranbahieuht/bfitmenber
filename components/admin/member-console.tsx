@@ -1,11 +1,14 @@
 'use client';
 
+import Link from 'next/link';
+import { useSearchParams } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
 import { bmiOf, bodySummary, formatWeek, photoLabels } from '../../lib/body';
-import { activeLocks, coachMode, lockScopeLabels, modeLabels, programModes, type CoachLock } from '../../lib/coach';
-import type { MemberState } from '../../lib/member-data';
+import { activeLocks, checkPlan, coachMode, lockScopeLabels, modeLabels, programModes, type CoachLock, type CoachProposal } from '../../lib/coach';
+import { describeChanges } from './plan-changes';
+import { planFor, type MemberState } from '../../lib/member-data';
 import { profileFields, profileFieldLabels, type ProfileFields } from '../../lib/member-support';
-import { categories, clock, detailSummary, formatDay, mondayOf, ordered, shiftDay, type DayPlan } from '../../lib/plan';
+import { categories, clock, detailSummary, formatDay, mondayOf, ordered, shiftDay, validDay, type DayPlan } from '../../lib/plan';
 import { GlassButton } from '../glass';
 import { Compare } from '../body-progress';
 import { adminCall, formatJoinDate, formatTime } from './admin-client';
@@ -44,12 +47,39 @@ function DayList({ plan }: { plan: DayPlan }) {
   </li>)}</ul>;
 }
 
+function ProposalDiff({ state, proposal, today, actor }: { state: MemberState; proposal: CoachProposal; today: string; actor: string }) {
+  const days = Object.keys(proposal.days).sort();
+  const reference = (day: string) => proposal.days[day] ?? planFor(state, day);
+  const lines = days.flatMap(day => describeChanges(planFor(state, day), proposal.days[day])
+    .map(change => `${formatDay(day)} · ${change}`));
+  const errors = days.flatMap(day => checkPlan(state, day, proposal.days[day], planFor(state, day), today,
+    reference(shiftDay(day, -1)), reference(shiftDay(day, 1))).errors.map(error => `${formatDay(day)} · ${error}`));
+  return <div className={styles.comparison}>
+    <strong>Trước và sau · {lines.length} thay đổi</strong>
+    {lines.length ? <ul className={styles.diff}>{lines.slice(0, 4).map((line, index) => <li key={index}>{line}</li>)}</ul>
+      : <p className={styles.muted}>Giờ và hoạt động giữ nguyên so với lịch hiện tại.</p>}
+    {lines.length > 4 && <details><summary>Xem thêm {lines.length - 4} thay đổi</summary>
+      <ul className={styles.diff}>{lines.slice(4).map((line, index) => <li key={index}>{line}</li>)}</ul></details>}
+    {errors.length > 0 && <ul className={styles.checks} data-tone="bad">{errors.map((error, index) => <li key={index}>{error}</li>)}</ul>}
+    <span className={styles.muted}>Người duyệt · {actor}</span>
+  </div>;
+}
+
 export function MemberConsole({ admin, initial, initialLogs, today, coaches, assigned: initialAssigned }: {
-  admin: { email: string; role: string }; initial: MemberDetail; initialLogs: LogRow[]; today: string; coaches: Coach[]; assigned: string[];
+  admin: { id: string; email: string; role: string }; initial: MemberDetail; initialLogs: LogRow[]; today: string; coaches: Coach[]; assigned: string[];
 }) {
   const [detail, setDetail] = useState(initial);
   const [logs, setLogs] = useState(initialLogs);
-  const [tab, setTab] = useState<Tab>('overview');
+  const params = useSearchParams();
+  const tab = tabs.find(item => item.id === params.get('tab'))?.id ?? 'overview';
+  const selectedDay = params.get('day');
+  const back = new URLSearchParams();
+  for (const key of ['loc', 'coach', 'sort']) if (params.has(key)) back.set(key, params.get(key)!);
+  function setTab(value: Tab) {
+    const next = new URLSearchParams(params);
+    next.set('tab', value);
+    window.history.replaceState(null, '', `?${next}`);
+  }
   const [notice, setNotice] = useState<{ tone: 'ok' | 'error'; text: string }>();
   const [busy, setBusy] = useState(false);
   const [editing, setEditing] = useState<{ id: string; days: Record<string, DayPlan>; summary: string }>();
@@ -67,14 +97,25 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
     let disposed = false;
     async function checkSharing() {
       if (document.visibilityState !== 'visible') return;
-      const result = await adminCall<{ shareCare: boolean; sharePhotos: boolean }>(`/api/admin/members/${id}?sharing=1`, 'GET');
-      if (!disposed && (result.status === 403 || result.status === 404 ||
-        result.data && (shareCare !== result.data.shareCare || detail.sharePhotos !== result.data.sharePhotos))) window.location.reload();
+      const result = await adminCall<{ shareCare: boolean; sharePhotos: boolean; adminId: string; status: string }>(`/api/admin/members/${id}?sharing=1`, 'GET');
+      if (disposed) return;
+      if (result.status === 403 || result.status === 404 || result.data && result.data.adminId !== admin.id) {
+        window.location.replace('/admin/members');
+      } else if (result.data && (shareCare !== result.data.shareCare || detail.sharePhotos !== result.data.sharePhotos ||
+        member.status !== result.data.status)) window.location.reload();
+      else setNow(Date.now());
     }
+    void checkSharing();
     const timer = window.setInterval(checkSharing, 15_000);
     window.addEventListener('focus', checkSharing);
-    return () => { disposed = true; window.clearInterval(timer); window.removeEventListener('focus', checkSharing); };
-  }, [id, shareCare, detail.sharePhotos]);
+    document.addEventListener('visibilitychange', checkSharing);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+      window.removeEventListener('focus', checkSharing);
+      document.removeEventListener('visibilitychange', checkSharing);
+    };
+  }, [admin.id, id, shareCare, detail.sharePhotos, member.status]);
 
   async function refreshLogs() {
     const result = await adminCall<{ logs: LogRow[] }>(`/api/admin/logs?member=${id}`, 'GET');
@@ -82,17 +123,23 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
   }
 
   const patch: Patch = async body => {
+    if (busy) return { error: 'Hãy chờ thao tác vừa rồi hoàn tất.' };
     setBusy(true);
+    setInvitation(undefined);
     const result = await adminCall<MemberDetail & { warnings?: string[]; invitation?: { delivered: boolean; link?: string }; deleted?: boolean }>(
       `/api/admin/members/${id}`, 'PATCH', body);
     setBusy(false);
-    void refreshLogs();
+    if (result.status === 404) window.location.replace('/admin/members');
+    if (result.status === 403) window.location.reload();
+    if (body.action === 'status') setLogs([]);
+    if (!result.data?.deleted) void refreshLogs();
     if (result.error) {
       const fresh = result.body as unknown as MemberDetail | undefined;
       if (result.status === 409 && fresh?.member) setDetail({ member: fresh.member, versions: fresh.versions, photos: fresh.photos, sharePhotos: fresh.sharePhotos });
       return { error: result.error, details: result.details, conflict: result.status === 409 } satisfies PatchOutcome;
     }
     if (result.data?.deleted) { window.location.assign(new URL('/admin/members', window.location.origin)); return {}; }
+    if (!result.data?.member) return { error: 'Chưa xác nhận được thay đổi. Hãy tải lại hồ sơ để kiểm tra.' };
     const next = { member: result.data!.member, versions: result.data!.versions, photos: result.data!.photos, sharePhotos: result.data!.sharePhotos };
     setDetail(next);
     setNow(Date.now());
@@ -102,7 +149,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
   async function run(body: Record<string, unknown>, success: string, confirm?: string) {
     if (confirm && !window.confirm(confirm)) return;
     const result = await patch(body);
-    setNotice(result.error ? { tone: 'error', text: result.error } : { tone: 'ok', text: success });
+    setNotice(result.error ? { tone: 'error', text: [result.error, ...(result.details ?? [])].join(' ') } : { tone: 'ok', text: [success, ...(result.warnings ?? [])].join(' ') });
     return result;
   }
 
@@ -131,7 +178,10 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
   }
 
   async function assign(coach: Coach, value: boolean) {
+    if (busy) return;
+    setBusy(true);
     const result = await adminCall('/api/admin/admins', 'POST', { action: 'assign', adminId: coach.id, memberId: id, assigned: value });
+    setBusy(false);
     if (result.error) return setNotice({ tone: 'error', text: result.error });
     setAssigned(current => value ? [...current, coach.id] : current.filter(item => item !== coach.id));
     setNotice({ tone: 'ok', text: value ? `Đã phân công ${coach.email}.` : `Đã bỏ phân công ${coach.email}.` });
@@ -140,11 +190,12 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
   const summary = bodySummary(state, today);
   const weeks = Object.entries(state.body?.weeks ?? {}).sort(([a], [b]) => b.localeCompare(a));
   const locks = activeLocks(state, now);
-  const proposals = [...(state.coach?.proposals ?? [])].sort((a, b) => b.at - a.at);
+  const proposals = [...(state.coach?.proposals ?? [])].sort((a, b) => Number(b.status === 'pending') - Number(a.status === 'pending') || a.at - b.at);
   const monday = mondayOf(today);
   const mode = coachMode(state);
 
   return <>
+    {params.get('from') === 'members' && <Link className={styles.back} href={`/admin/members${back.size ? `?${back}` : ''}`}>← Danh sách thành viên</Link>}
     <header className={styles.title}>
       <div><h1>{state.name || member.email}</h1>
         <p>{member.username ? `@${member.username}` : member.email}{member.testAccount ? ' · tài khoản thử nghiệm' : ''} · <span className={styles.badge} data-tone={member.status === 'locked' ? 'bad' : member.status === 'invited' ? 'info' : 'good'}>{statusLabels[member.status]}</span>
@@ -186,7 +237,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
             const sent = result?.extra?.invitation as { delivered: boolean; link?: string } | undefined;
             if (sent?.link) setInvitation(sent.link.startsWith('#') ? `${window.location.origin}/${sent.link}` : sent.link);
           }}>Gửi lại lời mời</GlassButton>}
-          {member.status === 'active' && <GlassButton disabled={busy} onClick={async () => {
+          {member.status === 'active' && admin.role === 'owner' && <GlassButton disabled={busy} onClick={async () => {
             const result = await run({ action: 'reset' }, 'Đã tạo yêu cầu đặt lại mật khẩu.');
             const reset = result?.extra?.reset as { delivered: boolean; link?: string } | undefined;
             if (reset?.delivered) setNotice({ tone: 'ok', text: 'Đã gửi liên kết đặt lại mật khẩu tới email thành viên.' });
@@ -204,7 +255,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
           <h3>Người phụ trách</h3>
           {coaches.length ? <ul className={styles.list}>{coaches.map(coach => <li key={coach.id}>
             <span>{coach.email}{coach.status !== 'active' ? ' (đã tắt)' : ''}</span>
-            <label className={styles.muted}><input type="checkbox" checked={assigned.includes(coach.id)} onChange={event => assign(coach, event.target.checked)} /> Phụ trách</label>
+            <label className={styles.muted}><input type="checkbox" disabled={busy || coach.status !== 'active' && !assigned.includes(coach.id)} checked={assigned.includes(coach.id)} onChange={event => assign(coach, event.target.checked)} /> Phụ trách</label>
           </li>)}</ul> : <p className={styles.empty}>Chưa có tài khoản người phụ trách. Tạo trong Cài đặt.</p>}
         </>}
       </section>
@@ -215,7 +266,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
     </div>}
 
     {!shareCare && tab !== 'overview' && <section className={`glass-surface ${styles.panel}`}>
-      <p>Thành viên có thể bật chia sẻ dữ liệu chăm sóc trong hồ sơ tài khoản.</p>
+      <p>{member.status === 'locked' ? 'Dữ liệu chăm sóc và ảnh được ẩn trong thời gian tạm khóa.' : 'Thành viên có thể bật chia sẻ dữ liệu chăm sóc trong hồ sơ tài khoản.'}</p>
     </section>}
 
     {shareCare && tab === 'profile' && <>
@@ -258,7 +309,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
     </>}
 
     {shareCare && tab === 'schedule' && <>
-      <ScheduleRecord state={state} today={today} />
+      <ScheduleRecord state={state} today={today} initialDay={validDay(selectedDay) ? selectedDay : undefined} />
       <details className={`glass-surface ${styles.panel}`}>
         <summary>Điều chỉnh chương trình của BFit và BANA</summary>
         <Logs rows={logs.filter(row => row.event.startsWith('program.') || row.event.startsWith('timelife.'))} empty="Chưa có điều chỉnh được ghi nhận." />
@@ -266,14 +317,56 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
     </>}
 
     {shareCare && tab === 'program' && <>
+      <section className={`glass-surface ${styles.panel}`}>
+        <header><h2>Đề xuất của BANA</h2>
+          <div className={styles.actions}>
+            <GlassButton disabled={busy || !state.profile} onClick={() => run({ action: 'bana.regenerate', expectedRevision: member.revision, week: monday }, 'BANA đã tạo bản xem trước cho tuần này.')}>Tạo lại tuần này</GlassButton>
+            <GlassButton disabled={busy || !state.profile} onClick={() => run({ action: 'bana.regenerate', expectedRevision: member.revision, week: shiftDay(monday, 7) }, 'BANA đã tạo bản xem trước cho tuần sau.')}>Tạo tuần sau</GlassButton>
+          </div>
+        </header>
+        {!state.profile && <p className={styles.muted}>Thành viên chưa hoàn tất thiết lập ban đầu nên BANA chưa có dữ liệu để xây dựng chương trình.</p>}
+        <p className={styles.muted}>Lịch chỉ đổi sau khi duyệt. BFit kiểm tra lại các khóa và giờ trống khi lưu.</p>
+        {proposals.length ? proposals.map(proposal => <article key={proposal.id} className={styles.proposal}>
+          <h3>{proposal.trigger === 'schedule' ? formatDay(Object.keys(proposal.days)[0]) : `Tuần ${formatDay(proposal.week)}`} · <span className={styles.badge} data-tone={proposal.status === 'pending' ? 'info' : proposal.status === 'approved' ? 'good' : 'warn'}>
+            {proposal.status === 'pending' ? 'Chờ duyệt' : proposal.status === 'approved' ? 'Đã duyệt' : 'Đã từ chối'}</span></h3>
+          <p className={styles.muted}>{formatTime(proposal.at)} · {proposal.trigger === 'admin' ? 'Yêu cầu bởi người phụ trách' : proposal.trigger === 'weekly-review' ? 'Sau đánh giá tuần' : 'Từ thành viên'}
+            {proposal.decidedBy ? ` · ${proposal.decidedBy} lúc ${formatTime(proposal.decidedAt)}` : ''}</p>
+          <p>{proposal.summary}</p>
+          {proposal.issues.length > 0 && <ul className={styles.checks} data-tone="warn">{proposal.issues.map(text => <li key={text}>{text}</li>)}</ul>}
+          {proposal.status === 'pending' && <>
+            <ProposalDiff state={state} proposal={proposal} today={today} actor={admin.email} />
+            <details><summary>Xem trước {Object.keys(proposal.days).length} ngày</summary>
+              {Object.entries(proposal.days).sort(([a], [b]) => a.localeCompare(b)).map(([day, plan]) => <div key={day}><h3>{formatDay(day)}</h3><DayList plan={plan} /></div>)}
+            </details>
+            {editing?.id !== proposal.id && <div className={styles.actions}>
+              <GlassButton className="button-bright" disabled={busy} onClick={() => run({ action: 'proposal.decide', expectedRevision: member.revision, id: proposal.id, approve: true }, 'Đã duyệt và áp dụng cho thành viên.')}>Duyệt</GlassButton>
+              {proposal.trigger !== 'schedule' && <GlassButton disabled={busy} onClick={() => setEditing({ id: proposal.id, days: proposal.days, summary: proposal.summary })}>Chỉnh trước khi áp dụng</GlassButton>}
+              <GlassButton disabled={busy} onClick={() => run({ action: 'proposal.decide', expectedRevision: member.revision, id: proposal.id, approve: false }, 'Đã từ chối. Lịch hiện tại được giữ nguyên.')}>Từ chối</GlassButton>
+            </div>}
+          </>}
+
+          {proposal.status === 'pending' && editing?.id === proposal.id && <ProgramEditor key={`${proposal.id}-${member.revision}`} state={state} revision={member.revision} today={today} patch={patch}
+            seed={editing.days} seedLabel="Chỉnh bản đề xuất. Khi duyệt, bản đã chỉnh được kiểm tra an toàn và áp dụng."
+            onSeedDone={async (days, reason) => {
+              if (!days) { setEditing(undefined); return true; }
+              const result = await run({ action: 'proposal.decide', expectedRevision: member.revision, id: proposal.id, approve: true, days, reason }, 'Đã duyệt bản đã chỉnh và áp dụng cho thành viên.');
+              if (result && !result.error) setEditing(undefined);
+              return Boolean(result && !result.error);
+            }} />}
+        </article>) : <p className={styles.empty}>Chưa có đề xuất nào.</p>}
+      </section>
+    </>}
+
+    {shareCare && tab === 'program' && <>
       <ProgramRecord state={state} today={today} />
-      <details className={`glass-surface ${styles.panel}`}><summary>Khóa chương trình</summary>
+      <details className={`glass-surface ${styles.panel}`}><summary>Khóa chương trình · {locks.length} đang áp dụng</summary>
       <div className={styles.grid2}>
       <section className={`glass-surface ${styles.panel}`}>
         <h2>Khóa đang áp dụng</h2>
         {locks.length ? <ul className={styles.list}>{locks.map((lock: CoachLock) => <li key={lock.id}>
           <span>{lockScopeLabels[lock.scope]} · {lock.scope === 'week' || lock.scope === 'group' && !lock.singleDay ? `tuần ${formatDay(lock.day)}` : formatDay(lock.day)}
-            {lock.category ? ` · ${categories.find(item => item.id === lock.category)?.name}` : ''}<br /><small>{lock.reason} · {lock.until ? `đến ${formatTime(lock.until)}` : 'đến khi mở thủ công'}</small></span>
+            {lock.activityId && ` · ${planFor(state, lock.day).activities.find(item => item.id === lock.activityId)?.title ?? 'Hoạt động đã thay đổi'}`}
+            {lock.category ? ` · ${categories.find(item => item.id === lock.category)?.name}` : ''}<br /><small>{lock.reason} · {lock.by} · {formatTime(lock.at)} · {lock.until ? `đến ${formatTime(lock.until)}` : 'đến khi mở thủ công'}</small></span>
           <GlassButton disabled={busy} onClick={() => run({ action: 'lock.remove', expectedRevision: member.revision, id: lock.id }, 'Đã mở khóa.')}>Mở khóa</GlassButton>
         </li>)}</ul> : <p className={styles.empty}>Chưa có khóa nào. BANA được tối ưu theo chế độ {mode}.</p>}
       </section>
@@ -312,7 +405,7 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
       </details>
       <details className={`glass-surface ${styles.panel}`}>
         <summary>Chỉnh chương trình chăm sóc</summary>
-        <ProgramEditor key={`${member.revision}`} state={state} revision={member.revision} today={today} patch={patch} />
+        <ProgramEditor state={state} revision={member.revision} today={today} patch={patch} />
       </details>
       <details className={`glass-surface ${styles.panel}`}>
         <summary>Lịch sử phiên bản</summary>
@@ -335,7 +428,9 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
         <tbody>{weeks.map(([week, entry]) => <tr key={week}><td>{formatWeek(week)}</td><td>{entry.weightKg !== undefined ? `${entry.weightKg} kg` : '—'}</td>
           <td>{scale[entry.energy ?? 0] || '—'}</td><td>{scale[entry.sleepQuality ?? 0] || '—'}</td><td>{scale[entry.programFit ?? 0] || '—'}</td>
           <td>{[entry.difficulty, entry.note].filter(Boolean).join(' · ') || '—'}</td>
-          <td>{entry.review ? <>{entry.review.findings.join(' ')}<br /><small className={styles.muted}>{entry.review.focus} · {entry.review.status} · {entry.review.action}</small></> : '—'}</td></tr>)}</tbody>
+          <td>{entry.review ? <>{entry.review.findings.join(' ')}<br /><small className={styles.muted}>
+            {{ keep: 'Giữ nhịp', lighter: 'Giảm nhịp', rest: 'Ưu tiên nghỉ' }[entry.review.focus]} · {{ steady: 'Ổn định', watch: 'Theo dõi', support: 'Cần hỗ trợ' }[entry.review.status]} · {{ 'next-week': 'Áp dụng từ tuần tới', 'pending-admin': 'Chờ duyệt', none: 'Giữ lịch', rebuilt: 'Đã điều chỉnh' }[entry.review.action]}
+          </small></> : '—'}</td></tr>)}</tbody>
       </table></div> : <p className={styles.empty}>Thành viên chưa cập nhật tiến trình tuần nào.</p>}
     </section>
     <section className={`glass-surface ${styles.panel}`}>
@@ -352,46 +447,6 @@ export function MemberConsole({ admin, initial, initialLogs, today, coaches, ass
       {state.support?.notes?.length ? <ul className={styles.list}>{state.support.notes.map(note => <li key={note.id}>{note.text}<small>{formatTime(note.at)}</small></li>)}</ul>
         : <p className={styles.empty}>Chưa có hướng dẫn đã gửi.</p>}
     </section></>}
-
-    {shareCare && tab === 'program' && <>
-      <details className={`glass-surface ${styles.panel}`}>
-        <summary>BANA · Tạo lại và duyệt chương trình</summary>
-        <header><h2>Đề xuất của BANA</h2>
-          <div className={styles.actions}>
-            <GlassButton disabled={busy || !state.profile} onClick={() => run({ action: 'bana.regenerate', expectedRevision: member.revision, week: monday }, 'BANA đã tạo bản xem trước cho tuần này.')}>Tạo lại tuần này</GlassButton>
-            <GlassButton disabled={busy || !state.profile} onClick={() => run({ action: 'bana.regenerate', expectedRevision: member.revision, week: shiftDay(monday, 7) }, 'BANA đã tạo bản xem trước cho tuần sau.')}>Tạo tuần sau</GlassButton>
-          </div>
-        </header>
-        {!state.profile && <p className={styles.muted}>Thành viên chưa hoàn tất thiết lập ban đầu nên BANA chưa có dữ liệu để xây dựng chương trình.</p>}
-        <p className={styles.muted}>Bản xem trước không thay đổi lịch của thành viên cho đến khi được duyệt. Mục đã khóa và mục thành viên tự thêm được giữ nguyên.</p>
-        {proposals.length ? proposals.map(proposal => <article key={proposal.id} className={styles.form}>
-          <h3>Tuần {formatDay(proposal.week)} · <span className={styles.badge} data-tone={proposal.status === 'pending' ? 'info' : proposal.status === 'approved' ? 'good' : 'warn'}>
-            {proposal.status === 'pending' ? 'Chờ duyệt' : proposal.status === 'approved' ? 'Đã duyệt' : 'Đã từ chối'}</span></h3>
-          <p className={styles.muted}>{formatTime(proposal.at)} · {proposal.trigger === 'admin' ? 'Yêu cầu bởi người phụ trách' : proposal.trigger === 'weekly-review' ? 'Sau đánh giá tuần' : 'Từ thành viên'}
-            {proposal.decidedBy ? ` · ${proposal.decidedBy}` : ''}</p>
-          <p>{proposal.summary}</p>
-          {proposal.issues.length > 0 && <ul className={styles.checks} data-tone="warn">{proposal.issues.map(text => <li key={text}>{text}</li>)}</ul>}
-          {proposal.status === 'pending' && <>
-            <details><summary>Xem trước {Object.keys(proposal.days).length} ngày</summary>
-              {Object.entries(proposal.days).sort(([a], [b]) => a.localeCompare(b)).map(([day, plan]) => <div key={day}><h3>{formatDay(day)}</h3><DayList plan={plan} /></div>)}
-            </details>
-            <div className={styles.actions}>
-              <GlassButton className="button-bright" disabled={busy} onClick={() => run({ action: 'proposal.decide', expectedRevision: member.revision, id: proposal.id, approve: true }, 'Đã duyệt và áp dụng cho thành viên.')}>Duyệt</GlassButton>
-              <GlassButton disabled={busy} onClick={() => setEditing({ id: proposal.id, days: proposal.days, summary: proposal.summary })}>Chỉnh trước khi áp dụng</GlassButton>
-              <GlassButton disabled={busy} onClick={() => run({ action: 'proposal.decide', expectedRevision: member.revision, id: proposal.id, approve: false }, 'Đã từ chối. Lịch hiện tại được giữ nguyên.')}>Từ chối</GlassButton>
-            </div>
-          </>}
-          {editing?.id === proposal.id && <ProgramEditor key={`${proposal.id}-${member.revision}`} state={state} revision={member.revision} today={today} patch={patch}
-            seed={editing.days} seedLabel="Chỉnh bản đề xuất. Khi duyệt, bản đã chỉnh được kiểm tra an toàn và áp dụng."
-            onSeedDone={async (days, reason) => {
-              if (!days) { setEditing(undefined); return true; }
-              const result = await run({ action: 'proposal.decide', expectedRevision: member.revision, id: proposal.id, approve: true, days, reason }, 'Đã duyệt bản đã chỉnh và áp dụng cho thành viên.');
-              if (result && !result.error) setEditing(undefined);
-              return Boolean(result && !result.error);
-            }} />}
-        </article>) : <p className={styles.empty}>Chưa có đề xuất nào.</p>}
-      </details>
-    </>}
     </div>
   </>;
 }

@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import test from 'node:test';
-import { decideSchedule, reverseSchedule } from '../lib/member-actions';
+import { allowsAutomaticChange, decideSchedule, reverseSchedule } from '../lib/member-actions';
 import { dailyProgramBaseline, initialMember, planFor, type MemberState } from '../lib/member-data';
 import { blankProfile, buildProgram, profileIssue } from '../lib/onboarding';
 import { localDay, localMinute, overlaps, shiftDay, type Activity } from '../lib/plan';
 import { periodProgress, programDay, programPeriods } from '../lib/program';
 import { readBanaStream } from '../lib/bana-stream';
+import type { ChatEntry } from '../lib/bana';
+import { supersedeTurn } from '../lib/bana-conversation';
 import { addNotices, defaultNoticePreferences } from '../lib/life-notices';
 import type { LifeTask, LifeTaskInput } from '../lib/life-data';
 import { replyToMember } from '../lib/server/bana-service';
@@ -14,6 +16,9 @@ import { runLifeAction } from '../lib/server/life-service';
 import { optimizeTasks, taskOccurs } from '../lib/timelife';
 import { dailyEnergyRange, energyEstimate, mealGuidance, movementWindow, nutritionReference, recoveryStatus } from '../lib/wellness';
 import { saveWorkBlock } from '../lib/work-block';
+import { decideProposal, setMode } from '../lib/program-governance';
+import { recordWeight, weightHistory } from '../lib/body';
+import { summarize } from '../lib/server/member-summary';
 import { journeyPoint, journeySummary } from '../lib/journey';
 
 const today = '2026-12-07';
@@ -112,6 +117,208 @@ test('Vietnamese multi-task intake keeps fixed hours and asks for missing durati
   assert('state' in second);
   assert.equal(second.state, first.state);
   assert('issue' in runLifeAction(start, { type: 'task.import', draftId: draft.id }, clock, randomUUID()));
+});
+
+const morning = { day: today, today, minute: 450, at: Date.parse('2026-12-07T07:30:00+07:00') };
+function movement(start: number): Activity {
+  return { id: 'exercise-' + start, title: 'Đi bộ', start, duration: 30, completed: false, category: 'movement',
+    window: [510, 720], icon: 'movement' };
+}
+
+function morningState(...activities: Activity[]): MemberState {
+  return { ...initialMember, sample: false, days: { [today]: { activities, habits: [] } } };
+}
+
+// Simulate saving and reloading the server-owned conversation between turns.
+async function chat(member: MemberState, message: string, thread = today, now = morning.at) {
+  const reply = await replyToMember({ member, message, ...morning, at: now }, member.chats[thread] ?? [], new AbortController().signal);
+  const state = reply.supersedes ? supersedeTurn(member, thread, reply.supersedes) : member;
+  const entry: ChatEntry = { id: randomUUID(), role: 'bana', text: reply.text, pending: reply.pending,
+    proposal: reply.proposal, taskDraft: reply.tasks && { id: randomUUID(), at: now, tasks: reply.tasks } };
+  const updated = { ...state, chats: { ...state.chats, [thread]: [...state.chats[thread] ?? [], entry] },
+    issued: reply.proposal ? { ...state.issued, [reply.proposal.id]: reply.proposal } : state.issued };
+  return { reply, state: JSON.parse(JSON.stringify(updated)) as MemberState };
+}
+
+test('02 · short Vietnamese turns resolve only missing times and supersede the old meeting without applying it', async () => {
+  const original = morningState(movement(510));
+  const first = await chat(original, 'hn t hop 8h30');
+  assert.equal(first.reply.text, 'Cuộc họp kết thúc lúc mấy giờ?');
+  first.state.chats[today][0].text = 'Giờ kết thúc'; // punctuation has no role in resolution
+  const next = await chat(first.state, 'đến 9h30');
+  assert.match(next.reply.text, /08:30–09:30.*09:30–10:00/);
+  assert(next.reply.requireApproval && next.reply.proposal);
+  const final = await chat(next.state, 'à 10h mới xong');
+  const draft = final.reply.proposal!;
+  assert.match(final.reply.text, /08:30–10:00.*10:00–10:30/);
+  assert.equal(final.state.decisions[next.reply.proposal.id], 'dismissed');
+  assert.deepEqual(Object.keys(final.state.issued!), [draft.id]);
+  assert.deepEqual(final.state.days, original.days);
+  assert.equal(decideSchedule(final.state, next.reply.proposal, true, today, morning.at).decision, 'duplicate');
+  const result = decideSchedule(final.state, draft, true, today, morning.at);
+  assert.equal(result.decision, 'applied');
+  const events = planFor(result.state, today).activities;
+  assert.deepEqual(events.filter(item => item.kind === 'meeting').map(item => [item.start, item.duration]), [[510, 90]]);
+  assert.equal(events.find(item => item.category === 'movement')?.start, 600);
+  const natural = await chat(morningState(movement(510), fixed('call', 570, 15)), 'Sáng nay mình họp lúc 8 rưỡi.');
+  assert.match((await chat(natural.state, '9h30 nhé.')).reply.text, /09:45–10:15/);
+});
+
+test('02 · conversation context never crosses threads, dates, time zones, expiry, cancellation or a topic switch', async () => {
+  const { state } = await chat(morningState(), 'Mai họp lúc 8 giờ 30');
+  assert.equal((await chat(state, '9h30 nhé', today + '/new')).reply.proposal, undefined);
+  assert.equal((await chat(morningState(), '9h30 nhé')).reply.proposal, undefined);
+  assert.equal((await chat(state, '9h30 nhé', today, morning.at + 16 * 60_000)).reply.proposal, undefined);
+  const changed = { ...state, life: { profile: { timeZone: 'Asia/Tokyo' } } };
+  assert.equal((await chat(changed, '9h30 nhé')).reply.proposal, undefined);
+  for (const message of ['Lịch tuần này', 'Thôi, giữ lịch cũ', 'Hôm nay ăn gì?']) {
+    const different = await chat(state, message);
+    assert.equal((await chat(different.state, '9h30 nhé')).reply.proposal, undefined);
+  }
+  const history = state.chats[today];
+  const tomorrow = shiftDay(today, 1);
+  const stale = await replyToMember({ ...morning, today: tomorrow, day: tomorrow, message: 'đến 9h30', member: state }, history, new AbortController().signal);
+  assert.equal(stale.proposal, undefined);
+  const followUp = await chat(state, 'trong một tiếng');
+  assert.equal(followUp.reply.proposal?.day, tomorrow);
+  assert.equal(followUp.reply.proposal?.changes[0].after.duration, 60);
+});
+
+test('03 · mixed Vietnamese tasks preserve subjects, deadlines, travel and order independence across preview, apply and reload', async () => {
+  const day = shiftDay(today, 1);
+  for (const message of [
+    'Mai học Java 90p trước 17h, gặp khách 14h–15h, cần 20p đi đến đó, tập 30p',
+    'Ngày mai tập 30 phút rồi di chuyển 20p và gặp khách từ 14 giờ đến 15 giờ, học Java trước 17h',
+    'mai gap khach 2h toi 3h chieu, di chuyen 20 phut, hoc Java 90p truoc 17h, tap 30p',
+  ]) {
+    let result = await chat(morningState(), message);
+    if (result.reply.pending) {
+      assert.match(result.reply.text, /bao nhiêu phút.*Học Java/);
+      const staleId = result.state.chats[today].at(-1)!.taskDraft!.id;
+      result = await chat(result.state, '90p nhé');
+      assert('issue' in runLifeAction(result.state, { type: 'task.import', draftId: staleId }, morning, randomUUID()));
+    }
+    const draft = result.state.chats[today].at(-1)!.taskDraft!;
+    assert.equal(draft.tasks.length, 3);
+    assert(draft.tasks.every(task => task.day === day));
+    assert.equal(draft.tasks.find(task => task.kind === 'study')!.deadline, 1020);
+    const imported = runLifeAction(result.state, { type: 'task.import', draftId: draft.id }, morning, randomUUID());
+    assert('state' in imported);
+    const preview = runLifeAction(imported.state, { type: 'tasks.preview', day }, morning, randomUUID());
+    assert('planKey' in preview && preview.planKey && preview.plan?.status === 'feasible');
+    assert.equal(imported.state.days[day], undefined);
+    const applied = runLifeAction(imported.state, { type: 'tasks.apply', day, expectedRevision: 0, expectedPlan: preview.planKey, draftId: draft.id }, morning, randomUUID());
+    assert('state' in applied);
+    const events = planFor(JSON.parse(JSON.stringify(applied.state)), day).activities;
+    assert(events.some(item => item.title === 'Học Java' && item.duration === 90 && item.start + item.duration <= 1020));
+    assert(events.some(item => item.title === 'Gặp khách' && item.start === 840 && item.duration === 60));
+    assert(events.some(item => item.title === 'Di chuyển' && item.start === 820 && item.duration === 20));
+    assert(events.some(item => item.title === 'Tập luyện' && item.duration === 30));
+    assert(events.every((item, index) => events.slice(index + 1).every(other => !overlaps(item, other))));
+  }
+});
+
+test('03/09 · preview is read-only, a stale apply imports nothing and MANUAL requires an exact reviewed plan', async () => {
+  const day = shiftDay(today, 1);
+  const { state } = await chat(morningState(), 'Mai học Java 90p trước 17h, gặp khách 14h–15h, cần 20p đi đến đó, tập 30p');
+  const draftId = state.chats[today].at(-1)!.taskDraft!.id;
+  const original = setMode(state, 'MANUAL', morning.at);
+  const before = structuredClone(original);
+  const preview = runLifeAction(original, { type: 'tasks.preview', day, draftId }, morning, randomUUID());
+  assert('planKey' in preview && preview.planKey && preview.plan?.status === 'feasible');
+  assert.deepEqual(preview.state, before);
+  const apply = { type: 'tasks.apply' as const, day, draftId, expectedRevision: 0, expectedPlan: preview.planKey };
+  assert('issue' in runLifeAction(original, { ...apply, expectedPlan: 'changed' }, morning, randomUUID()));
+  assert.deepEqual(original, before);
+  const pending = runLifeAction(original, apply, morning, randomUUID());
+  assert('state' in pending && pending.pendingReview);
+  assert.deepEqual(planFor(pending.state, day), planFor(before, day));
+  const queued: MemberState = JSON.parse(JSON.stringify(pending.state));
+  const request = queued.coach!.proposals[0];
+  const approval = decideProposal(queued, request.id, true, 'Coach', today, morning.at + 60_000);
+  assert('state' in approval, 'issue' in approval ? approval.issue : '');
+  assert.deepEqual(planFor(approval.state, day), request.days[day]);
+  assert.equal(approval.state.life?.tasks?.length, 3);
+  assert.equal(approval.state.decisions[request.schedule!.id], 'applied');
+});
+
+test('04 · workout shortening disambiguates by time and protects rest, limits, ongoing and locked sessions', async () => {
+  const request = 'Hôm nay mình chỉ còn 10 phút để tập ở nhà';
+  const one = morningState(movement(510));
+  const reply = (await chat(one, request)).reply;
+  assert.equal(reply.proposal?.changes[0].after.duration, 10);
+  assert.match(reply.text, /tại nhà/);
+  for (const text of ['Tập có 12 phút thôi được không?', 'di bo co 8p thoi duoc khong']) {
+    const candidate = (await chat(one, text)).reply.proposal!;
+    assert.equal(candidate.changes[0].after.duration, text.includes('12') ? 12 : 8);
+    assert.equal(allowsAutomaticChange({ ...one, autonomy: 'adaptive' }, candidate), false);
+  }
+  for (const text of ['Lịch có buổi tập 12 phút không?', 'Hôm qua đã tập có 12 phút thôi']) {
+    assert.equal((await chat(one, text)).reply.proposal, undefined);
+  }
+  const two = await chat(morningState(movement(510), movement(600)), request);
+  assert.match(two.reply.text, /08:30 hay 10:00/);
+  assert.equal(two.reply.proposal, undefined);
+  assert.equal((await chat(two.state, 'buổi 10h')).reply.proposal?.changes[0].before?.start, 600);
+  const tired = { ...one, checkIns: { [today]: 'tired' as const } };
+  for (const state of [tired, { ...one, life: { profile: { movementLimits: 'giới hạn đã ghi nhận' } } },
+    morningState({ ...movement(510), locked: true }), morningState(movement(440))]) {
+    const result = await chat(state, request);
+    assert.equal(result.reply.proposal, undefined);
+    assert.equal(result.reply.tasks, undefined);
+    assert.deepEqual(result.state.days, state.days);
+  }
+  assert.equal((await chat(tired, 'Hôm nay học 90p, tập 30p')).reply.tasks, undefined);
+  assert.equal((await chat(morningState(movement(440)), 'Họp từ 7h30 tới 8h')).reply.proposal, undefined);
+});
+
+test('05 · negation and one-day stress are not durable preferences, cancellation retires the latest pending proposal', async () => {
+  const original = morningState(movement(510));
+  let result = await chat(original, 'Mình họp từ 8h30 đến 9h30');
+  const draft = result.reply.proposal!;
+  for (const message of ['Đừng dời bữa tối', 'Mình bận quá', 'Thôi, giữ lịch cũ']) {
+    result = await chat(result.state, message);
+    assert.equal(result.reply.proposal ?? result.reply.record ?? result.reply.tasks, undefined);
+    assert.deepEqual(result.state.days, original.days);
+  }
+  assert.equal(result.state.decisions[draft.id], 'dismissed');
+  assert.equal(result.state.issued?.[draft.id], undefined);
+  assert.match(result.reply.text, /giữ nguyên lịch/);
+  assert.equal((await chat(original, 'đừng ghi nhớ là mình thích tập buổi sáng')).reply.record, undefined);
+  const avoid = (await chat(original, 'Từ giờ đừng xếp tập sáng')).reply.record!;
+  const id = randomUUID();
+  const saved = runLifeAction(original, avoid, morning, id);
+  assert('state' in saved);
+  assert.deepEqual(movementWindow(saved.state, today), [720, 1260]);
+  const edit = (await chat(saved.state, 'Từ nay tôi muốn tập buổi chiều')).reply.record!;
+  const edited = runLifeAction(saved.state, edit, morning, randomUUID());
+  assert('state' in edited);
+  assert.equal(edited.state.life?.memories?.length, 1);
+  assert.deepEqual(movementWindow(edited.state, today), [720, 1080]);
+  const remove = (await chat(edited.state, 'Xóa ghi nhớ giờ tập')).reply.record!;
+  assert.deepEqual(remove, { type: 'memory.delete', id });
+});
+
+test('12 · external provider receives no calls without consent and timeout or malformed responses produce no action', async t => {
+  const old = process.env.BFIT_BANA_URL;
+  process.env.BFIT_BANA_URL = 'https://bana.example.test/fixture';
+  t.after(() => { if (old === undefined) delete process.env.BFIT_BANA_URL; else process.env.BFIT_BANA_URL = old; });
+  let timeout = true;
+  const fetcher = t.mock.method(globalThis, 'fetch', async () => {
+    if (timeout) throw new DOMException('Deadline exceeded', 'TimeoutError');
+    return Response.json({ tool: 'meeting', day: today, start: '8 rưỡi', duration: 60 });
+  });
+  for (const shareAiContext of [false, true]) {
+    const state = { ...morningState(), profile: { ...profile, shareAiContext } };
+    for (timeout of [true, false]) {
+      const { reply } = await chat(state, 'Bạn hiểu ý mình chứ?');
+      assert.equal(reply.record ?? reply.tasks ?? reply.proposal, undefined);
+      if (shareAiContext) assert.equal(reply.fallback, true);
+    }
+    const local = await chat(state, 'hn t hop 8h30');
+    assert.equal(local.reply.text, 'Cuộc họp kết thúc lúc mấy giờ?');
+    assert.equal(fetcher.mock.callCount(), shareAiContext ? 2 : 0);
+  }
 });
 
 test('a complete Vietnamese day request becomes a reviewable schedule and overload preserves protected sleep', async () => {
@@ -409,6 +616,14 @@ test('an approved workout move preserves the weekly denominator and can be undon
   const after = periodProgress(completed, programPeriods(completed, today)[0], today);
   assert.equal(after.total, previous.total);
   assert.equal(after.done, previous.done + 1);
+  // 07 · The moved session is still counted once after two updates in the same week.
+  const lastWeek = recordWeight(completed, 71, at - 7 * 86_400_000);
+  const weighed = recordWeight(recordWeight(lastWeek, 70, at), 69.5, at + 60_000);
+  const reloaded: MemberState = JSON.parse(JSON.stringify(weighed));
+  assert.deepEqual(weightHistory(reloaded).map(entry => entry.kg), [71, 69.5]);
+  assert.equal(summarize(reloaded, at + 60_000).currentKg, 69.5);
+  const progress = periodProgress(reloaded, programPeriods(reloaded, today)[0], today);
+  assert.deepEqual([progress.done, progress.total], [previous.done + 1, previous.total]);
   assert('issue' in runLifeAction(completed, { type: 'movement.undo', id: moveId }, clock, randomUUID()));
   const undone = runLifeAction(applied.state, { type: 'movement.undo', id: moveId }, clock, randomUUID());
   assert('state' in undone);

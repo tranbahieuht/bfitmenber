@@ -1,5 +1,6 @@
 import { isPending, isProtected, ordered, overlaps, protectedSlots, type Activity, type DayPlan } from './plan';
 import type { TaskIntakeDraft } from './life-data';
+import type { PendingTurn } from './bana-conversation';
 
 export interface ScheduleChange {
   before?: Activity;
@@ -12,6 +13,7 @@ export interface ScheduleProposal {
   basis: string;
   changes: ScheduleChange[];
   minor: boolean;
+  expiresAt?: number;
   workFrames?: { before: Activity[]; after: Activity[] };
 }
 
@@ -27,30 +29,48 @@ export interface ChatEntry {
   proposal?: ScheduleProposal;
   replyTo?: string;
   taskDraft?: TaskIntakeDraft;
+  // Only set by the server, scoped to this member's conversation.
+  pending?: PendingTurn;
 }
 
 export function plain(value: string) {
   return value.toLowerCase().normalize('NFD').replace(/\p{M}/gu, '').replaceAll('đ', 'd');
 }
 
+const spokenHours: Record<string, number> = { mot: 1, hai: 2, ba: 3, bon: 4, nam: 5, sau: 6, bay: 7,
+  tam: 8, chin: 9, muoi: 10, 'muoi mot': 11, 'muoi hai': 12 };
+
+export function normalizeTimeWords(value: string) {
+  return value.replace(/\b(?:muoi mot|muoi hai|mot|hai|ba|bon|nam|sau|bay|tam|chin|muoi)(?=\s+(?:gio|tieng|ruoi|phut)\b)/g,
+    word => String(spokenHours[word])).replace(/\b(?:nua tieng|nua gio)\b/g, '30 phut');
+}
+
 export function requestedTiming(value: string) {
-  const hours = value.match(/\b(?:trong|keo dai|con)\s+(\d{1,2})\s*(?:gio|tieng)(?:\s*(\d{1,2})\s*phut)?\b/);
-  const minutes = value.match(/\b(\d{1,3})\s*phut\b/);
-  const duration = hours ? Number(hours[1]) * 60 + Number(hours[2] ?? 0) : minutes ? Number(minutes[1]) : undefined;
-  const source = hours ? value.replace(hours[0], '') : value;
-  const tokens = [...source.matchAll(/\b(\d{1,2})(?:\s*(?:h|:|gio)\s*(\d{1,2})?|(?=\s*(?:sang|chieu|toi)\b))(?:\s*(sang|chieu|toi)\b)?/g)];
+  const normalized = normalizeTimeWords(value).replace(/\b\d{4}-\d{2}-\d{2}\b/g, '').replace(/(\d)\s*(?:p|ph|min)\b/g, '$1 phut');
+  // Remove duration expressions before scanning wall times. "2 tiếng" and "lúc 2 giờ" differ.
+  const hours = normalized.match(/\b(?:(\d{1,2})\s*tieng|(?:trong|keo dai|con|mat)\s+(\d{1,2})\s*(?:gio|h))(?:(?:\s*(\d{1,2})\s*phut)|\s*(ruoi))?\b/);
+  const minutes = normalized.replace(/\b(\d{1,2})\s*(?:gio|h|:)\s*(\d{1,2})\s*phut\b/g, '$1:$2').match(/\b(\d{1,4})\s*phut\b/);
+  const duration = hours ? Number(hours[1] ?? hours[2]) * 60 + Number(hours[3] ?? (hours[4] ? 30 : 0)) : minutes ? Number(minutes[1]) : undefined;
+  const source = (hours ? normalized.replace(hours[0], '') : normalized)
+    .replace(/\b(\d{1,2})\s*(?:h|gio)?\s*ruoi\b/g, '$1:30')
+    .replace(/\b(\d{1,2})\s*(?=[–—-]\s*\d{1,2}(?:h|:| gio))/g, '$1h')
+    .replace(/\b(luc|tu|den|truoc|vao)\s+(\d{1,2})(?=\s*(?:[.,!?]|$|den\b|toi\b|sang\b|chieu\b|gio sau\b))/g, '$1 $2h');
+  const tokens = [...source.matchAll(/\b(\d{1,2})(?:\s*(?:h|:|gio)\s*(\d{1,2})?|(?=\s*(?:sang|chieu|toi)\b))(?:\s*(sang|chieu|toi)\b(?!\s*\d))?(?!\d)/g)];
+  const period = source.match(/\b(?:buoi )?(chieu|toi) (?:nay|ni|mai)\b/)?.[1];
   const times = tokens.map(([, hour, minute, suffix]) => {
     const h = Number(hour);
     const m = Number(minute ?? 0);
-    const pm = suffix === 'chieu' || suffix === 'toi';
+    const pm = suffix === 'chieu' || suffix === 'toi' || !suffix && Boolean(period);
     return h < 24 && m < 60 ? (pm && h < 12 ? h + 12 : h) * 60 + m : undefined;
   });
   let [start, end] = times;
   if (start !== undefined && end !== undefined) {
     if (!tokens[0][3] && tokens[1][3] && start < 720 && start + 720 < end) start += 720;
     if (tokens[0][3] && !tokens[1][3] && end < start && end < 720 && end + 720 > start) end += 720;
+    if (start >= 720 && !tokens[1][3] && end < start && end + 720 > start) end += 720;
   }
-  return { start, end, duration, invalid: times.some(time => time === undefined) };
+  return { start, end, duration, invalid: times.length > 2 || times.some(time => time === undefined) ||
+    (duration !== undefined && duration < 1) || Number(hours?.[3] ?? 0) >= 60 };
 }
 
 function signature(activities: Activity[]) {

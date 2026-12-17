@@ -2,7 +2,7 @@ import { applyProposal, placeFlexible, proposal } from '../bana';
 import { planMemberDay } from '../day-planner';
 import { addNotices } from '../life-notices';
 import { type LifeProfile, type LifeState, type LifeTask, type WorkoutPreview } from '../life-data';
-import { recordSchedule, scheduleLock, validateSchedule } from '../member-actions';
+import { recordSchedule, requestScheduleReview, scheduleLock, validateSchedule } from '../member-actions';
 import { planFor, type MemberState } from '../member-data';
 import { blankProfile, stageProgramForDay } from '../onboarding';
 import { isPending, isProtected, shiftDay, type Activity } from '../plan';
@@ -19,7 +19,7 @@ import { draftProgram, validateBanaProgramDays } from '../program-governance';
 import type { LogEntry, VersionEntry } from './audit';
 
 export interface LifeClock { today: string; minute: number; at: number }
-type Result = { state: MemberState; plan?: TimeLifePlan; planKey?: string; workout?: WorkoutPreview; logs?: Omit<LogEntry, 'memberId'>[];
+type Result = { state: MemberState; pendingReview?: boolean; plan?: TimeLifePlan; planKey?: string; workout?: WorkoutPreview; logs?: Omit<LogEntry, 'memberId'>[];
   version?: VersionEntry; review?: WeeklyReviewResult } | { issue: string; status?: number; plan?: TimeLifePlan; logs?: Omit<LogEntry, 'memberId'>[] };
 
 // After a weekly check-in BANA reviews the week and updates the next week within the
@@ -94,6 +94,7 @@ export function protectFutureMovement(member: MemberState, clock: LifeClock) {
 }
 
 function adaptMovement(member: MemberState, clock: LifeClock) {
+  if (coachMode(member) === 'MANUAL' || member.coach?.guidance === 'rest') return member;
   const profile = member.life?.profile;
   const dates = [...new Set(Object.values(member.weeks ?? {}).flatMap(week => Object.keys(week.days)))].sort();
   let state = member;
@@ -145,6 +146,27 @@ function validDependencies(tasks: LifeTask[]) {
     return true;
   }
   return tasks.every(task => visit(task.id));
+}
+
+// The preview and apply passes need the same occurrence IDs, without persisting a
+// task list on preview. The server-issued draft UUID is scoped to this account.
+function stageTaskDraft(member: MemberState, draftId: string, clock: LifeClock, day?: string): Result {
+  const life = member.life ?? {};
+  const draft = Object.values(member.chats).flat().find(entry => entry.role === 'bana' && entry.taskDraft?.id === draftId)?.taskDraft;
+  if (!draft || day && !draft.tasks.every(task => task.day === day)) return { issue: 'Không tìm thấy danh sách cho ngày này.', status: 409 };
+  if (life.acceptedTaskDrafts?.[draftId]) return { state: member };
+  if (draft.at + 86_400_000 < clock.at) return { issue: 'Đề xuất đã hết hiệu lực. Hãy hỏi lại BANA.', status: 409 };
+  const current = life.tasks ?? [];
+  if (draft.tasks.length + current.length > 80) return { issue: 'Danh sách đã đầy. Hãy xóa bớt các việc cũ.' };
+  const imported: LifeTask[] = [];
+  for (const [index, task] of draft.tasks.entries()) {
+    const parsed = lifeTaskSchema.safeParse(task);
+    if (!parsed.success || parsed.data.day < clock.today) return { issue: 'Bạn cần xác nhận lại ngày hoặc thời lượng cho các việc này.' };
+    const hash = actionFingerprint([draftId, index]);
+    const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-5${hash.slice(13, 16)}-a${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+    imported.push({ ...parsed.data, id, source: 'bana', at: clock.at });
+  }
+  return { state: { ...member, life: { ...life, tasks: [...current, ...imported], acceptedTaskDrafts: { ...life.acceptedTaskDrafts, [draftId]: clock.at } } } };
 }
 
 export function runLifeAction(member: MemberState, action: LifeAction, clock: LifeClock, id: string): Result {
@@ -221,32 +243,20 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
       break;
     }
     case 'task.import': {
-      if (life.acceptedTaskDrafts?.[action.draftId]) return { state: member };
-      const draft = Object.values(member.chats).flat().find(entry => entry.role === 'bana' && entry.taskDraft?.id === action.draftId)?.taskDraft;
-      if (!draft || draft.at + 24 * 60 * 60 * 1000 < at) return { issue: 'Đề xuất đã hết hiệu lực. Hãy hỏi lại BANA.', status: 409 };
-      const tasks = draft.tasks.map(task => lifeTaskSchema.safeParse(task));
-      const current = life.tasks ?? [];
-      if (tasks.length + current.length > 80) return { issue: 'Danh sách đã đầy. Hãy xóa bớt các việc cũ.' };
-      if (tasks.some(task => !task.success || task.data.day < today)) return { issue: 'Bạn cần xác nhận lại ngày hoặc thời lượng cho các việc này.' };
-      const imported = tasks.flatMap(result => result.success ? [{
-        ...result.data, id: crypto.randomUUID(), source: 'bana' as const, at,
-      }] : []);
-      next = { ...member, life: { ...life, tasks: [...current, ...imported], acceptedTaskDrafts: { ...life.acceptedTaskDrafts, [action.draftId]: at } } };
+      const imported = stageTaskDraft(member, action.draftId, clock);
+      if ('issue' in imported || imported.state === member) return imported;
+      next = imported.state;
       break;
     }
     case 'tasks.preview':
     case 'tasks.apply': {
       if (action.day < today || action.day > shiftDay(today, 60)) return { issue: 'Chọn ngày trong 60 ngày tới.' };
-      const scheduledMember = stageProgramForDay(member, action.day, today, at);
-      const { plan, draft } = planMemberDay(scheduledMember, action.day, today, minute);
+      const staged = action.draftId ? stageTaskDraft(member, action.draftId, clock, action.day) : { state: member };
+      if ('issue' in staged) return staged;
+      const scheduledMember = stageProgramForDay(staged.state, action.day, today, at);
+      const { plan, draft } = planMemberDay(scheduledMember, action.day, today, minute, at);
       const planKey = actionFingerprint({ plan, frames: draft.workFrames, basis: draft.basis });
       if (action.type === 'tasks.preview') return { state: member, plan, planKey };
-      const sourceId = action.draftId;
-      if (sourceId && (!life.acceptedTaskDrafts?.[sourceId] || !Object.values(member.chats).some(entries =>
-        entries.some(entry => entry.role === 'bana' && entry.taskDraft?.id === sourceId &&
-          entry.taskDraft.tasks.every(task => task.day === action.day))))) {
-        return { issue: 'Không tìm thấy danh sách công việc cho ngày này.', status: 409 };
-      }
       if (action.expectedPlan !== planKey) return { issue: 'Giờ trống đã thay đổi. Hãy xem lại bản đề xuất trước khi áp dụng.', status: 409, plan };
       if (plan.status === 'infeasible') return { issue: 'Lịch thiếu thời gian hoặc dữ liệu. Xem các việc cần điều chỉnh trước khi lưu.', plan,
         logs: [{ actor: 'BANA', source: 'BANA', event: 'timelife.optimize', outcome: 'rejected', summary: `Ngày ${action.day}: không đủ thời gian để xếp các việc mà vẫn giữ giờ ăn, nghỉ và ngủ.` }] };
@@ -254,8 +264,12 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
       const updated = scheduleLock(scheduledMember, draft, at) ? undefined : validateSchedule(scheduledMember, draft, today);
       if (!updated || updated.activities.length > 288) return { issue: 'Lịch hiện tại đã thay đổi hoặc chạm hoạt động đã khóa. Hãy tạo lại bản xem trước.', status: 409,
         logs: [{ actor: 'BANA', source: 'BANA', event: 'timelife.optimize', outcome: 'rejected', summary: `Ngày ${action.day}: thay đổi bị từ chối vì lịch đã đổi hoặc có hoạt động bị khóa.` }] };
-      next = recordSchedule(scheduledMember, draft, updated, at);
+      const pendingReview = coachMode(scheduledMember) === 'MANUAL';
+      next = pendingReview ? requestScheduleReview(scheduledMember, draft, updated, at, 'tasks')
+        : recordSchedule(scheduledMember, draft, updated, at);
       if (action.draftId) next = { ...next, life: { ...next.life, taskSchedules: { ...life.taskSchedules, [action.draftId]: draft.id } } };
+      if (pendingReview) return { state: next, pendingReview, plan,
+        logs: [{ actor: 'BANA', source: 'BANA', event: 'timelife.optimize', outcome: 'pending', summary: `Ngày ${action.day} · Đã gửi thay đổi lịch cho người phụ trách duyệt.` }] };
       return { state: addNotices(next, today, minute, at, action.day === today), plan,
         logs: [{ actor: 'BANA', source: 'BANA', event: 'timelife.optimize', outcome: 'ok', summary: `Ngày ${action.day}: xếp ${plan.changes.length} thay đổi theo giờ trống, giữ giờ ăn, nghỉ và các hoạt động đã khóa.` }] };
     }
@@ -273,6 +287,7 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
       break;
     case 'movement.preview':
     case 'movement.defer': {
+      if (coachMode(member) === 'MANUAL') return { issue: 'Người phụ trách đang quản lý tuần này. Hãy đề nghị họ dời buổi tập.' };
       const workout = findWorkoutMove(member, action.day, action.id, clock);
       if (!workout) return { issue: 'Chưa có ngày phù hợp trong tuần. Bạn có thể giữ nhịp nghỉ và xem lại khi duyệt tuần tới.' };
       const planKey = actionFingerprint(workout);
@@ -282,6 +297,7 @@ export function runLifeAction(member: MemberState, action: LifeAction, clock: Li
       break;
     }
     case 'movement.undo': {
+      if (coachMode(member) === 'MANUAL') return { issue: 'Hãy nhờ người phụ trách kiểm tra lại trước khi khôi phục buổi tập.' };
       const restored = undoWorkoutMove(member, action.id, clock);
       if (!restored) return { issue: 'Buổi tập đã thay đổi hoặc giờ cũ không còn phù hợp.', status: 409 };
       next = restored;

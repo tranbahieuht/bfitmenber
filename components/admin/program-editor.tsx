@@ -2,7 +2,8 @@
 
 import { ArrowDown, ArrowUp, Lock, LockOpen, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { checkPlan } from '../../lib/coach';
+import { checkPlan, lockScopeLabels } from '../../lib/coach';
+import { describeChanges } from './plan-changes';
 import { planFor, type MemberState } from '../../lib/member-data';
 import {
   categories, clock, formatDay, intensities, intensityLabels, mondayOf, ordered, shiftDay,
@@ -30,34 +31,6 @@ function cleanDetail(activity: Activity): Activity {
   return Object.keys(kept).length ? { ...rest, detail: kept } : rest;
 }
 
-function describeChanges(before: DayPlan, after: DayPlan) {
-  const lines: string[] = [];
-  const old = new Map(before.activities.map(item => [item.id, item]));
-  for (const item of after.activities) {
-    const prior = old.get(item.id);
-    if (!prior) lines.push(`Thêm “${item.title}” lúc ${clock(item.start)} (${item.duration} phút)`);
-    else {
-      const parts: string[] = [];
-      if (prior.title !== item.title) parts.push(`đổi tên thành “${item.title}”`);
-      if (prior.start !== item.start) parts.push(`${clock(prior.start)} → ${clock(item.start)}`);
-      if (prior.duration !== item.duration) parts.push(`${prior.duration} → ${item.duration} phút`);
-      if (prior.category !== item.category) parts.push('đổi nhóm');
-      if (JSON.stringify(prior.detail ?? {}) !== JSON.stringify(item.detail ?? {})) parts.push('cập nhật hướng dẫn chăm sóc');
-      if (parts.length) lines.push(`“${prior.title}”: ${parts.join(', ')}`);
-    }
-    old.delete(item.id);
-  }
-  for (const item of old.values()) lines.push(`Xóa “${item.title}”`);
-  const habits = new Map(before.habits.map(item => [item.id, item]));
-  for (const habit of after.habits) {
-    if (!habits.has(habit.id)) lines.push(`Thêm thói quen “${habit.title}”`);
-    else if (habits.get(habit.id)!.title !== habit.title) lines.push(`Đổi thói quen thành “${habit.title}”`);
-    habits.delete(habit.id);
-  }
-  for (const habit of habits.values()) lines.push(`Bỏ thói quen “${habit.title}”`);
-  return lines;
-}
-
 export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, onSeedDone }: {
   state: MemberState; revision: number; today: string; patch: Patch;
   // Days from a BANA proposal to edit before approving it.
@@ -66,6 +39,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
   const [monday, setMonday] = useState(() => seed ? mondayOf(Object.keys(seed).sort()[0]) : mondayOf(today));
   const [day, setDay] = useState(() => seed ? Object.keys(seed).sort().find(item => item >= today) ?? today : today);
   const [draft, setDraft] = useState<Record<string, DayPlan>>(seed ?? {});
+  const [draftRevision, setDraftRevision] = useState<number>();
   const [open, setOpen] = useState<string>();
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -77,6 +51,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
   const past = day < today;
   const changedDays = Object.keys(draft).filter(key => seed || JSON.stringify(draft[key]) !== JSON.stringify(original(key))).sort();
   const dirty = changedDays.length > 0 && !seed;
+  const conflict = dirty && draftRevision !== undefined && draftRevision !== revision;
 
   useEffect(() => {
     if (!dirty) return;
@@ -87,7 +62,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
 
   const checks = Object.fromEntries(changedDays.map(key => {
     const previous = shiftDay(key, -1);
-    return [key, checkPlan(state, key, draft[key], original(key), today, draft[previous] ?? original(previous))];
+    return [key, checkPlan(state, key, draft[key], original(key), today, draft[previous] ?? original(previous), draft[shiftDay(key, 1)] ?? original(shiftDay(key, 1)))];
   }));
   const errors = Object.entries(checks).flatMap(([key, check]) => check.errors.map(text => `${formatDay(key)}: ${text}`));
   const warnings = Object.entries(checks).flatMap(([key, check]) => check.warnings.map(text => `${formatDay(key)}: ${text}`));
@@ -96,6 +71,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
     index && list[index - 1].start + list[index - 1].duration > item.start ? [item.id, list[index - 1].id] : []));
 
   function edit(next: DayPlan, target = day) {
+    if (!dirty) setDraftRevision(revision);
     setMessage(undefined);
     setDraft(current => ({ ...current, [target]: next }));
   }
@@ -116,6 +92,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
     if (target === day || target < today) return;
     const targetPlan = draft[target] ?? original(target);
     if (targetPlan.activities.some(entry => entry.id === item.id)) return setMessage({ tone: 'error', text: 'Ngày đích đã có hoạt động trùng mã.' });
+    if (!dirty) setDraftRevision(revision);
     setDraft(current => ({ ...current, [day]: { ...plan, activities: plan.activities.filter(entry => entry.id !== item.id) },
       [target]: { ...targetPlan, activities: [...targetPlan.activities, { ...item, completed: false, skipped: undefined }] } }));
   }
@@ -133,8 +110,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
     const result = await patch({ action: 'program.save', expectedRevision: revision, days, reason: reason.trim() });
     setBusy(false);
     if (result.error) {
-      if (result.conflict) setDraft({});
-      return setMessage({ tone: 'error', text: result.conflict ? `${result.error} Bản nháp đã được bỏ để tránh ghi đè.` : result.error, details: result.details });
+      return setMessage({ tone: 'error', text: result.error, details: result.details });
     }
     setDraft({});
     setReason('');
@@ -143,9 +119,12 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
 
   async function lockActivity(item: Activity) {
     const until = lockUntil ? Date.parse(lockUntil) : undefined;
+    if (busy || item.adminLock && state.coach?.locks.find(lock => lock.id === item.adminLock?.id)?.scope !== 'activity') return;
+    setBusy(true);
     const result = item.adminLock
       ? await patch({ action: 'lock.remove', expectedRevision: revision, id: item.adminLock.id })
       : await patch({ action: 'lock.add', expectedRevision: revision, scope: 'activity', day, activityId: item.id, reason: `Khóa “${item.title}”`, ...(until ? { until } : {}) });
+    setBusy(false);
     setMessage(result.error ? { tone: 'error', text: result.error } : { tone: 'ok', text: item.adminLock ? 'Đã mở khóa hoạt động.' : 'Đã khóa hoạt động. BANA sẽ không thay đổi mục này.' });
   }
 
@@ -159,7 +138,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
     </div>
     <div className={styles.week} role="group" aria-label="Chọn ngày">
       {days.map((value, index) => <button key={value} type="button" aria-pressed={value === day} data-changed={changedDays.includes(value)}
-        onClick={() => setDay(value)}>
+        disabled={Boolean(seed && !seed[value])} onClick={() => setDay(value)}>
         <span>{weekdays[index]}</span><strong>{Number(value.slice(8))}/{Number(value.slice(5, 7))}</strong>
       </button>)}
     </div>
@@ -170,6 +149,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
         if (item.completed) return <div key={item.id} className={styles.recordDay}>
           <strong>{item.title}</strong><p className={styles.muted}>{clock(item.start)} · {item.duration} phút · Đã hoàn thành</p>
         </div>;
+        const lock = item.adminLock && state.coach?.locks.find(entry => entry.id === item.adminLock?.id);
         const sleep = item.protection === 'sleep';
         return <div key={item.id} className={styles.row} data-issue={overlapping.has(item.id)} data-locked={Boolean(item.adminLock)}>
           <label>Bắt đầu<input type="time" value={clock(item.start)} disabled={past} onChange={event => {
@@ -186,7 +166,8 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
           </select></label>
           <div className={styles.rowActions}>
             <GlassButton onClick={() => setOpen(open === item.id ? undefined : item.id)} aria-expanded={open === item.id}>Chi tiết</GlassButton>
-            {!past && !seed && <GlassButton onClick={() => lockActivity(item)} disabled={dirty}
+            {!past && !seed && lock && lock.scope !== 'activity' && <span className={styles.muted} title="Mở ở mục Khóa chương trình">{lockScopeLabels[lock.scope]}</span>}
+            {!past && !seed && (!item.adminLock || lock?.scope === 'activity') && <GlassButton onClick={() => lockActivity(item)} disabled={busy || dirty}
               title={dirty ? 'Lưu thay đổi trước khi khóa' : item.adminLock ? 'Mở khóa' : 'Khóa, BANA không được thay đổi'}
               aria-label={item.adminLock ? `Mở khóa ${item.title}` : `Khóa ${item.title}`}>
               {item.adminLock ? <Lock size={14} /> : <LockOpen size={14} />}</GlassButton>}
@@ -216,7 +197,7 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
             <label>Ghi chú cho thành viên<input value={item.detail?.note ?? ''} maxLength={300} disabled={past} onChange={event => updateDetail(item, { note: event.target.value })} /></label>
             {!past && !sleep && !item.completed && <label>Chuyển sang ngày<select value="" onChange={event => move(item, event.target.value)}>
               <option value="">Giữ ngày này</option>
-              {days.filter(value => value !== day && value >= today).map(value => <option key={value} value={value}>{formatDay(value)}</option>)}
+              {days.filter(value => value !== day && value >= today && (!seed || seed[value])).map(value => <option key={value} value={value}>{formatDay(value)}</option>)}
             </select></label>}
             {item.adminLock && <p className={styles.muted}>Đang khóa{item.adminLock.until ? ` đến ${new Date(item.adminLock.until).toLocaleString('vi-VN')}` : ' đến khi mở thủ công'}.</p>}
           </div>}
@@ -244,13 +225,15 @@ export function ProgramEditor({ state, revision, today, patch, seed, seedLabel, 
     </section>
 
     {changedDays.length > 0 && <section className={styles.form} aria-label="Xem trước">
-      <h3>Xem trước thay đổi</h3>
-      <ul className={styles.diff}>{diff.length ? diff.map(line => <li key={line}>{line}</li>) : <li>Không có khác biệt so với lịch hiện tại.</li>}</ul>
+      <h3>Trước và sau khi lưu</h3>
+      <p className={styles.muted}>BFit sẽ khóa nhóm chăm sóc vừa chỉnh trong từng ngày đến khi người phụ trách mở khóa.</p>
+      {conflict && <p role="alert" className={styles.error}>Lịch đã đổi. Bản nháp được giữ để đối chiếu với lịch mới bên dưới. Hãy bỏ bản nháp và chỉnh từ lịch mới để tránh ghi đè.</p>}
+      <ul className={styles.diff}>{diff.length ? diff.map((line, index) => <li key={index}>{line}</li>) : <li>Không có khác biệt so với lịch hiện tại.</li>}</ul>
       {errors.length > 0 && <ul className={styles.checks} data-tone="bad" role="alert">{errors.map(text => <li key={text}>{text}</li>)}</ul>}
       {warnings.length > 0 && <ul className={styles.checks} data-tone="warn">{warnings.map(text => <li key={text}>{text}</li>)}</ul>}
       <label>Lý do thay đổi (ghi vào lịch sử phiên bản)<input value={reason} maxLength={300} onChange={event => setReason(event.target.value)} required /></label>
       <div className={styles.actions}>
-        <GlassButton className="button-bright" disabled={busy || errors.length > 0} onClick={save}>
+        <GlassButton className="button-bright" disabled={busy || conflict || errors.length > 0} onClick={save}>
           {busy ? 'Đang lưu…' : seed ? 'Duyệt bản đã chỉnh' : 'Lưu và đồng bộ cho thành viên'}</GlassButton>
         <GlassButton disabled={busy} onClick={() => {
           if (!seed && !window.confirm('Bỏ mọi thay đổi chưa lưu?')) return;

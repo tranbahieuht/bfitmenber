@@ -3,7 +3,7 @@
 import { Activity, Bot, ClipboardList, LayoutDashboard, LogOut, ScrollText, Settings, Users } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useState, type ReactNode } from 'react';
+import { createContext, useState, type ReactNode } from 'react';
 import { GlassButton } from '../glass';
 import { adminCall } from './admin-client';
 import styles from './admin.module.css';
@@ -18,9 +18,14 @@ const links = [
   { href: '/admin/settings', title: 'Cài đặt', icon: Settings },
 ];
 
+// Search text may contain an email. Keep it only in the signed-in layout, out
+// of browser storage, URLs and server request logs.
+export const DirectorySearch = createContext<[string, (value: string) => void]>(['', () => {}]);
+
 export function AdminShell({ email, role, children }: { email: string; role: string; children: ReactNode }) {
   const path = usePathname();
   const [busy, setBusy] = useState(false);
+  const search = useState('');
   return <div className={styles.shell}>
     <div className="site-backdrop" aria-hidden="true" />
     <aside className={`glass-surface ${styles.sidebar}`}>
@@ -40,6 +45,6 @@ export function AdminShell({ email, role, children }: { email: string; role: str
         }}><LogOut size={14} aria-hidden="true" />Đăng xuất</GlassButton>
       </div>
     </aside>
-    <main className={styles.main} id="noi-dung">{children}</main>
+    <main className={styles.main} id="noi-dung"><DirectorySearch value={search}>{children}</DirectorySearch></main>
   </div>;
 }

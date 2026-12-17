@@ -2,12 +2,13 @@ import { proposal, sameActivity } from './bana';
 import { planFor, type MemberState } from './member-data';
 import { activityKinds, ordered, type Activity, type ActivityKind } from './plan';
 import { optimizeTasks, taskActivityId, taskOccurs, unavailableSlots } from './timelife';
-import { plannedBreaks } from './wellness';
+import { lockFor } from './coach';
+import { plannedBreaks, recoveryStatus } from './wellness';
 import { planWorkBlock, trimWorkFrames, workFrames } from './work-block';
 
 const kinds = { work: 'work', study: 'focus', meeting: 'meeting', personal: 'personal' } as const satisfies Record<string, ActivityKind>;
 
-export function planMemberDay(member: MemberState, day: string, today: string, minute: number) {
+export function planMemberDay(member: MemberState, day: string, today: string, minute: number, at = Date.now()) {
   const current = planFor(member, day, today);
   const originalFrames = workFrames(member, day, current.activities);
   const earliest = day === today ? minute : 0;
@@ -38,6 +39,17 @@ export function planMemberDay(member: MemberState, day: string, today: string, m
 
   const flexibleFrames = workFrames(member, day, working.activities).filter(frame => !frame.locked && frame.start >= earliest);
   const optimized = optimizeTasks(withPlan(working.activities.filter(item => !flexibleFrames.includes(item))), day, today, minute);
+  // A parsed workout must not bypass a subsequent rest instruction or a group lock
+  // simply because flexible task intake represents it as a personal errand.
+  const movement = (member.life?.tasks ?? []).filter(task => taskOccurs(task, day) && task.source === 'bana' &&
+    task.kind === 'personal' && task.title === 'Tập luyện' && !current.activities.some(item => item.id === taskActivityId(task.id)));
+  if (movement.length && (member.coach?.guidance === 'rest' || recoveryStatus(member, day) === 'rest' ||
+    member.profile?.limits.trim() || member.life?.profile?.movementLimits?.trim() ||
+    current.activities.some(item => item.category === 'movement' && item.locked) ||
+    lockFor(member, day, { id: '', category: 'movement' }, at))) {
+    const unscheduled = movement.map(task => ({ id: task.id, title: task.title, reason: 'protected' as const, canDefer: false }));
+    return { plan: { ...optimized, status: 'infeasible' as const, changes: [], unscheduled }, draft: proposal(day, current, []) };
+  }
   const additions = optimized.changes.map(change => change.after);
   const adjustedFrames = trimWorkFrames(flexibleFrames, additions);
   const scheduled = ordered([

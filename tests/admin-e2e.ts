@@ -81,7 +81,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
   await once(mailServer, 'listening');
   const mailAddress = mailServer.address();
   assert(mailAddress && typeof mailAddress === 'object');
-  const env = { ...process.env, BFIT_DATA_DIR: dir, BFIT_POSTGRES_URL: '', DATABASE_URL: postgresUrl, VERCEL: postgres ? '1' : '',
+  const env = { ...process.env, BFIT_DATA_DIR: dir, BFIT_POSTGRES_URL: '', DATABASE_URL: postgresUrl, BFIT_POSTGRES_POOL_SIZE: '1', VERCEL: postgres ? '1' : '',
     BFIT_APP_ORIGIN: site, BFIT_BANA_URL: '', BFIT_BANA_TOKEN: '', BFIT_OPENAI_API_KEY: '', BFIT_OPENAI_MODEL: '', BFIT_MEDIA_SECRET: '',
     BFIT_RESET_MAIL_KEY: 'fixture-key', BFIT_RESET_MAIL_FROM: 'BFit Test <bfit@example.test>',
     BFIT_RESET_MAIL_TEST_URL: `http://127.0.0.1:${mailAddress.port}/send` };
@@ -234,7 +234,9 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     assert.deepEqual(mail[0].to, [invited]);
     const link = mail[0].text.match(/http:\/\/localhost[^\s]+/)?.[0];
     assert(link, mail[0].text);
-    const list = await (await ownerContext.request.get(site + '/api/admin/members')).json();
+    const listResponse = await ownerContext.request.get(site + '/api/admin/members');
+    assert.equal(listResponse.status(), 200);
+    const list = await listResponse.json();
     const rowB = list.members.find((row: { email: string }) => row.email === invited);
     assert.equal(rowB.status, 'invited');
     assert(!JSON.stringify(list).includes('verifier') && !JSON.stringify(list).includes('salt'), 'admins never receive password material');
@@ -421,6 +423,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     await ownerPage.getByRole('region', { name: 'So sánh', exact: true }).waitFor();
     await ownerPage.getByRole('button', { name: 'Đóng so sánh' }).click();
     await ownerPage.getByRole('tab', { name: 'Hồ sơ cá nhân' }).click();
+    await ownerPage.getByRole('tab', { name: 'Hồ sơ cá nhân', selected: true }).waitFor();
     await ownerPage.getByText('69.8 kg', { exact: true }).waitFor();
     await ownerPage.getByText('70.5 kg', { exact: true }).waitFor();
     await ownerPage.getByLabel('Nghề nghiệp').fill('Điều phối dự án');
@@ -560,6 +563,11 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     state = (await detail(b.id)).member;
     const versions = (await detail(b.id)).versions as { id: string; reason: string }[];
     const edit = versions.find(version => version.reason === 'Điều chỉnh theo phản hồi tuần')!;
+    const blockedRestore = await adminPatch(b.id, { action: 'version.restore', expectedRevision: state.revision, versionId: edit.id, reason: 'Kiểm tra khóa còn hiệu lực' });
+    assert.equal(blockedRestore.status(), 422);
+    const hold = state.state.coach.locks.find((entry: { scope: string }) => entry.scope === 'activity');
+    assert.equal((await adminPatch(b.id, { action: 'lock.remove', expectedRevision: state.revision, id: hold.id })).status(), 200);
+    state = (await detail(b.id)).member;
     const restored = await adminPatch(b.id, { action: 'version.restore', expectedRevision: state.revision, versionId: edit.id, reason: 'Quay lại lịch ban đầu' });
     assert.equal(restored.status(), 200, await restored.text());
     b = (await account(memberB.request))!;
@@ -579,6 +587,36 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
     assert.equal((await ownerContext.request.post(site + '/api/admin/admins', { headers, data: { action: 'assign', adminId: coach.id, memberId: b.id, assigned: true } })).status(), 200);
     const coachView = await detail(b.id, coachContext.request);
     assert.equal(coachView.photos.length, 2);
+    const assignedPage = await coachContext.newPage();
+    await assignedPage.goto(site + '/admin/members');
+    await assignedPage.getByRole('link', { name: 'Thành viên B' }).click();
+    await assignedPage.getByRole('heading', { name: 'Thành viên B' }).waitFor();
+    assert.equal((await coachContext.request.get(site + coachView.photos[0].url)).status(), 200);
+    const assign = async (assigned: boolean) => {
+      const response = await ownerContext.request.post(site + '/api/admin/admins', { headers, data: {
+        action: 'assign', adminId: coach.id, memberId: b!.id, assigned,
+      } });
+      assert.equal(response.status(), 200);
+    };
+    await assign(false);
+    assert.equal((await coachContext.request.get(site + coachView.photos[0].url)).status(), 404);
+    assert.equal((await coachContext.request.get(site + '/api/admin/members/' + b.id)).status(), 404);
+    await assignedPage.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await assignedPage.waitForURL(site + '/admin/members');
+    assert.equal(await assignedPage.getByRole('link', { name: 'Thành viên B' }).count(), 0);
+    await assignedPage.close();
+    await assign(true);
+    await ownerPage.goto(site + '/admin/members');
+    const search = ownerPage.getByLabel('Tìm thành viên');
+    await search.fill('thanh vien b');
+    await ownerPage.getByLabel('Lọc thành viên').selectOption('active');
+    await ownerPage.getByLabel('Người phụ trách', { exact: true }).selectOption(coach.id);
+    await ownerPage.getByRole('link', { name: 'Thành viên B' }).click();
+    await ownerPage.getByRole('link', { name: /Danh sách thành viên/ }).click();
+    await ownerPage.getByRole('link', { name: 'Thành viên B' }).waitFor();
+    assert.equal(await search.inputValue(), 'thanh vien b');
+    assert.equal(await ownerPage.getByLabel('Lọc thành viên').inputValue(), 'active');
+    assert.equal(await ownerPage.getByLabel('Người phụ trách', { exact: true }).inputValue(), coach.id);
     assert.equal((await coachContext.request.patch(`${site}/api/admin/members/${accountA.id}`, { headers, data: { action: 'status', status: 'locked' } })).status(), 404);
     const forged = await coachContext.request.patch(`${site}/api/admin/members/${b.id}`, { headers: { origin: 'https://unrelated.example.test' }, data: { action: 'status', status: 'locked' } });
     assert.equal(forged.status(), 403, 'admin writes check the request origin');
@@ -605,7 +643,7 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
       await mobileAdmin.getByRole('heading', { level: 1 }).waitFor();
       await noHorizontalOverflow(mobileAdmin);
     }
-    for (const width of [390, 768]) {
+    for (const width of [320, 390, 768, 1366, 1440]) {
       await mobileAdmin.setViewportSize({ width, height: 844 });
       await mobileAdmin.goto(`${site}/admin/members/${b.id}`);
       for (const tab of ['Lịch trình', 'Chương trình', 'Tiến trình', 'Hồ sơ cá nhân']) {
@@ -628,6 +666,11 @@ for (const backend of ['SQLite', 'PostgreSQL'] as const) test(`Body tracking, BF
       profile: b.state.profile, body: { ...b.state.body?.profile, startingAt: undefined, photoConsentAt: undefined, sharePhotos: false } } });
     assert.equal(stopPhotos.status(), 200, await stopPhotos.text());
     assert.equal((await coachContext.request.get(site + privateAgain.photos[0].url)).status(), 404, 'revocation invalidates previously issued admin photo access');
+
+    await assign(false);
+    assert.equal((await coachContext.request.get(site + privateAgain.photos[0].url)).status(), 404);
+    assert.equal((await coachContext.request.get(site + '/api/admin/members/' + b.id)).status(), 404);
+    assert.deepEqual((await (await coachContext.request.get(site + '/api/admin/members')).json()).members, []);
 
     // §4 Admin sign-out ends the session on the server.
     await ownerPage.goto(site + '/admin');

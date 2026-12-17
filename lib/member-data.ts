@@ -49,7 +49,7 @@ export interface MemberState {
   days: Record<string, DayPlan>;
   chats: Record<string, ChatEntry[]>;
   activeChats: Record<string, string>;
-  decisions: Record<string, 'applied' | 'dismissed' | 'undone' | 'stale'>;
+  decisions: Record<string, 'applied' | 'dismissed' | 'undone' | 'stale' | 'pending' | 'rejected'>;
   undo: Record<string, ScheduleProposal>;
   history?: ChangeRecord[];
   checkIns?: Record<string, CheckIn>;

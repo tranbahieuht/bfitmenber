@@ -9,12 +9,12 @@ import { LifePanel } from './life-settings';
 import styles from './life-settings.module.css';
 
 const kinds = { work: 'Công việc', study: 'Lịch học', personal: 'Việc cá nhân', meeting: 'Cuộc họp' };
-const reasons = { capacity: 'Chưa có khoảng giờ phù hợp', duration: 'Cần nhập thời lượng', dependency: 'Chờ công việc liên quan' };
+const reasons = { protected: 'Đang cần nghỉ hoặc có giới hạn vận động', capacity: 'Chưa có khoảng giờ phù hợp', duration: 'Cần nhập thời lượng', dependency: 'Chờ công việc liên quan' };
 const weekdays = ['CN', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7'];
 const numeric = (data: FormData, key: string) => data.get(key) === '' ? undefined : Number(data.get(key));
 const time = (data: FormData, key: string) => minutesOf(String(data.get(key) ?? ''));
 
-export function TimeLifeTasks({ tasks, day, revision, autoPreview }: { tasks: LifeTask[]; day: string; revision: number; autoPreview?: boolean }) {
+export function TimeLifeTasks({ tasks, day, revision, autoPreview, manualReview }: { manualReview?: boolean; tasks: LifeTask[]; day: string; revision: number; autoPreview?: boolean }) {
   const [editing, setEditing] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState('');
@@ -142,8 +142,8 @@ export function TimeLifeTasks({ tasks, day, revision, autoPreview }: { tasks: Li
       {preview.plan.status !== 'infeasible' && preview.plan.changes.length > 0 && <div className={styles.actions}>
         <GlassButton className="button-bright" disabled={busy || preview.revision !== revision} onClick={async () => {
           const result = await execute({ type: 'tasks.apply', day, expectedRevision: preview.revision, expectedPlan: preview.planKey });
-          if (result && !result.issue) { setPreview(undefined); setStatus('Đã áp dụng lịch đề xuất.'); }
-        }}>Áp dụng lịch</GlassButton></div>}
+          if (result && !result.issue) { setPreview(undefined); setStatus(result.pendingReview ? 'Chờ người phụ trách duyệt. Lịch chưa thay đổi.' : 'Đã áp dụng lịch đề xuất.'); }
+        }}>{manualReview ? 'Gửi duyệt lịch' : 'Áp dụng lịch'}</GlassButton></div>}
     </div>}
     {status && <p className={styles.status} role="status">{status}</p>}
   </LifePanel>;

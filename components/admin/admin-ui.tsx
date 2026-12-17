@@ -33,8 +33,8 @@ export function OutcomeBadge({ outcome }: { outcome: LogRow['outcome'] }) {
   return <Badge tone={outcomeTone[outcome]}>{outcomeLabels[outcome]}</Badge>;
 }
 
-export function MemberLink({ id, name, email }: { id: string; name?: string; email?: string }) {
-  return <Link href={`/admin/members/${id}`}>{name || email || 'Thành viên'}</Link>;
+export function MemberLink({ id, name, email, tab }: { id: string; name?: string; email?: string; tab?: 'progress' | 'program' }) {
+  return <Link prefetch={false} href={`/admin/members/${id}${tab ? `?tab=${tab}` : ''}`}>{name || email || 'Thành viên'}</Link>;
 }
 
 export function LogTable({ rows, names, empty = 'Chưa có hoạt động nào.' }: { rows: LogRow[]; names: Map<string, string>; empty?: string }) {
@@ -52,10 +52,10 @@ export function LogTable({ rows, names, empty = 'Chưa có hoạt động nào.'
   </table></div>;
 }
 
-export function MemberList({ rows, empty, detail }: { rows: MemberRow[]; empty: string; detail?: (row: MemberRow) => ReactNode }) {
+export function MemberList({ rows, empty, detail, tab }: { rows: MemberRow[]; empty: string; detail?: (row: MemberRow) => ReactNode; tab?: 'progress' | 'program' }) {
   if (!rows.length) return <p className={styles.empty}>{empty}</p>;
   return <ul className={styles.list}>{rows.slice(0, 12).map(row => <li key={row.id}>
-    <MemberLink id={row.id} name={row.summary.name} email={row.email} />
+    <MemberLink id={row.id} name={row.summary.name} email={row.email} tab={tab} />
     <small>{detail ? detail(row) : row.email}</small>
   </li>)}</ul>;
 }
